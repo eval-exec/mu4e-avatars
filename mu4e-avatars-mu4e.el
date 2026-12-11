@@ -228,10 +228,18 @@ the buffer is looked up explicitly."
                      (path (and msg (mu4e-message-field msg :path))))
                 (when (and msg email)
                   (if (mu4e-avatars--github-notification-email-p email)
-                      (when (and id path
-                                 (not (gethash id
-                                               mu4e-avatars--github-message->user)))
-                        (push (list path id name) rows))
+                      (let ((github (and id
+                                         (gethash id
+                                                  mu4e-avatars--github-message->user))))
+                        (if (and id path (null github))
+                            ;; Unknown actor: needs the batch header scan.
+                            (push (list path id name) rows)
+                          ;; Known actor: still enqueue so a missing image
+                          ;; (new cache key, cleared cache) is fetched.
+                          (when github
+                            (push (mu4e-avatars-identity-create
+                                   email name github)
+                                  identities))))
                     ;; Non-GitHub senders are known immediately.
                     (push (mu4e-avatars-identity-create email name)
                           identities))))

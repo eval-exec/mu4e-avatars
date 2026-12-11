@@ -825,12 +825,16 @@
         (headers (get-buffer-create "*mu4e-headers*")))
     (unwind-protect
         (progn
+          (puthash "gh-known" "zzkt" mu4e-avatars--github-message->user)
           (with-current-buffer headers
             (erase-buffer)
             (insert
              (propertize
               "gh\n" 'msg (list :from '((:name "Nik" :email "notifications@github.com"))
                                 :message-id "gh-1" :path "/mail/gh"))
+             (propertize
+              "gh-known\n" 'msg (list :from '((:name "Nik" :email "notifications@github.com"))
+                                      :message-id "gh-known" :path "/mail/gh2"))
              (propertize
               "plain\n" 'msg (list :from '((:name "Alice" :email "alice@example.com"))
                                    :message-id "plain-1" :path "/mail/plain"))))
@@ -847,9 +851,16 @@
                      (lambda (rows) (setq scanned rows))))
             (mu4e-avatars--headers-scan-actors)
             (should (= (length scanned) 1))
-            (should (= (length prefetched) 1))
-            (should (equal (mu4e-avatars-identity-email (car prefetched))
-                           "alice@example.com"))))
+            (should (= (length prefetched) 2))
+            (should (seq-some
+                     (lambda (identity)
+                       (equal (mu4e-avatars-identity-github identity) "zzkt"))
+                     prefetched))
+            (should (seq-some
+                     (lambda (identity)
+                       (equal (mu4e-avatars-identity-email identity)
+                              "alice@example.com"))
+                     prefetched))))
       (kill-buffer headers))))
 
 (ert-deftest mu4e-avatars-test-updates-all-rows-of-same-actor ()
