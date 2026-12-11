@@ -6,8 +6,14 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.6.4-blue)
+![version](https://img.shields.io/badge/version-0.6.5-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
+
+![mu4e-avatars in the mu4e headers list](https://github.com/user-attachments/assets/1331a9d2-1505-4654-9d17-1600e3cbb428)
+
+*Sender avatars in the mu4e headers list (personal rows blurred; the image is
+hosted on [issue #1](https://github.com/eval-exec/mu4e-avatars/issues/1) rather
+than committed).*
 
 ## How it works
 

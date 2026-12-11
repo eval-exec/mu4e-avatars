@@ -139,7 +139,7 @@ cached as avatars, so each bot is looked up at most once."
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.4"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.5"
   "User-Agent header sent with avatar requests."
   :type 'string)
 
@@ -639,6 +639,7 @@ CALLBACK receives the file name on success, nil on failure."
          :command (list "curl" "--fail" "--silent" "--show-error"
                         "--location" "--max-time" "20" "--connect-timeout" "10"
                         "--user-agent" mu4e-avatars-user-agent
+                        "--write-out" "%{http_code}"
                         "--output" temp url)
          :sentinel
          (lambda (process _event)
@@ -647,15 +648,26 @@ CALLBACK receives the file name on success, nil on failure."
                                (zerop (process-exit-status process))
                                (file-exists-p temp)
                                (file-attribute-size (file-attributes temp))))
+                    (output (and (buffer-live-p buffer)
+                                 (string-trim
+                                  (with-current-buffer buffer (buffer-string)))))
+                    ;; curl --write-out appends the HTTP code; stderr may
+                    ;; precede it, so take the last line.
+                    (code (and output
+                               (car (last (split-string output "[\r\n]+" t)))))
                     (file nil))
                (if (and size (> size 0))
                    (setq file (mu4e-avatars--adopt-download temp key))
-                 (mu4e-avatars--message
-                  "curl failed for %s (status %s): %s"
-                  url (process-exit-status process)
-                  (if (buffer-live-p buffer)
-                      (string-trim (with-current-buffer buffer (buffer-string)))
-                    ""))
+                 ;; A 404 is the expected "no avatar" answer (Gravatar is
+                 ;; queried with d=404); only log real failures.
+                 (unless (equal code "404")
+                   (mu4e-avatars--message
+                    "curl failed for %s (status %s, http %s): %s"
+                    url (process-exit-status process) code
+                    (if (buffer-live-p buffer)
+                        (string-trim
+                         (with-current-buffer buffer (buffer-string)))
+                      "")))
                  (ignore-errors (delete-file temp)))
                (when (buffer-live-p buffer)
                  (kill-buffer buffer))
