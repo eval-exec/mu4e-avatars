@@ -4,7 +4,7 @@
 
 ;; Author: Eval Exec <execvy@gmail.com>
 ;; URL: https://github.com/eval-exec/mu4e-avatars
-;; Version: 0.1.0
+;; Version: 0.2.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: mail, convenience, images
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -58,6 +58,7 @@
 (declare-function mu4e-message-field "mu4e-message" (msg field))
 (declare-function mu4e-contact-name "mu4e-contacts" (contact))
 (declare-function mu4e-contact-email "mu4e-contacts" (contact))
+(declare-function mu4e~headers-field-value "mu4e-headers" (msg field))
 
 (defvar mu4e--view-message)
 (defvar mu4e-view-rendered-hook)
@@ -67,9 +68,16 @@
   :group 'mail
   :prefix "mu4e-avatars-")
 
-(defcustom mu4e-avatars-size 48
-  "Avatar width and height, in pixels."
-  :type 'integer)
+(defcustom mu4e-avatars-size 'auto
+  "Avatar width and height, in pixels, or `auto' for the line height.
+Matching the line height keeps the avatar from making the line
+taller."
+  :type '(choice integer (const :tag "Match line height" auto)))
+
+(defcustom mu4e-avatars-headers-size 'auto
+  "Avatar size for the headers list, in pixels or `auto'.
+`auto' matches the line height, so header rows keep their height."
+  :type '(choice integer (const :tag "Match line height" auto)))
 
 (defcustom mu4e-avatars-providers '(local gravatar favicon initials)
   "Ordered list of avatar providers.
@@ -138,6 +146,11 @@ Set to nil to retry on every lookup."
     "#17becf" "#8c564b" "#e377c2" "#bcbd22" "#7f7f7f")
   "Background colours for generated initials.")
 
+(defconst mu4e-avatars--placeholder "￼"
+  "Object replacement character used as the avatar placeholder.
+It is not whitespace, so mu4e's own header alignment leaves it
+alone, and it is replaced visually by the image.")
+
 (defvar mu4e-avatars--cache (make-hash-table :test #'equal)
   "In-memory avatar cache.
 Maps an address key to a plist with `:state' (`ready', `fetching' or
@@ -167,17 +180,40 @@ Maps an address key to a plist with `:state' (`ready', `fetching' or
   (when mu4e-avatars-verbose
     (apply #'message (concat "mu4e-avatars: " format-string) args)))
 
-(defun mu4e-avatars--load-image (file)
-  "Load FILE as a scaled avatar image, or return nil."
+(defun mu4e-avatars--pixel-size (size)
+  "Resolve SIZE to a pixel count.
+SIZE is a number or `auto'; `auto' means the current line height."
+  (if (numberp size)
+      size
+    ;; `default-line-height' signals in batch/terminal frames.
+    (let ((height (condition-case nil
+                      (and (fboundp 'default-line-height)
+                           (default-line-height))
+                    (error nil))))
+      (if (and (integerp height) (> height 1)) height 16))))
+
+(defun mu4e-avatars--load-image (file &optional size)
+  "Load FILE as a scaled avatar image, or return nil.
+SIZE overrides `mu4e-avatars-size'.  Images are scaled by an
+explicit factor rather than `:width'/`:height' so the result is
+exactly SIZE pixels high, matching the line height even on frames
+with a non-72 DPI where integer sizes are treated as points."
   (when (and file (stringp file) (file-readable-p file))
-    (condition-case err
-        (create-image file nil nil
-                      :width mu4e-avatars-size
-                      :height mu4e-avatars-size
-                      :ascent 'center)
-      (error
-       (mu4e-avatars--message "cannot load %s: %S" file err)
-       nil))))
+    (let ((pixels (mu4e-avatars--pixel-size (or size mu4e-avatars-size))))
+      (condition-case err
+          (let* ((base (create-image file nil nil :scale 1.0))
+                 ;; `image-size' needs a window system; fall back to the
+                 ;; plain pixel dimensions in batch (tests, daemons).
+                 (dims (condition-case nil (image-size base t) (error nil))))
+            (if (and dims (> (max (car dims) (cdr dims)) 0))
+                (let* ((intrinsic (float (max (car dims) (cdr dims))))
+                       (scale (/ pixels intrinsic)))
+                  (create-image file nil nil :scale scale :ascent 'center))
+              (create-image file nil nil
+                            :width pixels :height pixels :ascent 'center)))
+        (error
+         (mu4e-avatars--message "cannot load %s: %S" file err)
+         nil)))))
 
 ;;; Initials
 
@@ -205,11 +241,12 @@ Maps an address key to a plist with `:state' (`ready', `fetching' or
     (nth (mod number (length mu4e-avatars--palette))
          mu4e-avatars--palette)))
 
-(defun mu4e-avatars-initials (email &optional name)
+(defun mu4e-avatars-initials (email &optional name size)
   "Return an initials image for EMAIL and optional NAME.
-Returns nil when Emacs lacks SVG support."
+SIZE overrides `mu4e-avatars-size'.  Returns nil when Emacs lacks
+SVG support."
   (when (image-type-available-p 'svg)
-    (let* ((size (float mu4e-avatars-size))
+    (let* ((size (float (mu4e-avatars--pixel-size (or size mu4e-avatars-size))))
            (svg (svg-create size size)))
       (svg-circle svg (/ size 2) (/ size 2) (/ size 2)
                   :fill (mu4e-avatars--color email))
@@ -220,12 +257,13 @@ Returns nil when Emacs lacks SVG support."
                 :font-size (* size 0.45)
                 :font-family "sans-serif"
                 :fill "white")
-      (svg-image svg :ascent 'center))))
+      (svg-image svg :scale 1.0 :ascent 'center))))
 
 ;;; Provider chain
 
-(defun mu4e-avatars--local-image (email)
-  "Return the configured local avatar image for EMAIL, or nil."
+(defun mu4e-avatars--local-image (email &optional size)
+  "Return the configured local avatar image for EMAIL, or nil.
+SIZE overrides `mu4e-avatars-size'."
   (let* ((address (mu4e-avatars--normalize email))
          (entry (or (assoc address mu4e-avatars-local-avatars)
                     (seq-find
@@ -234,7 +272,7 @@ Returns nil when Emacs lacks SVG support."
                            (string-match-p (car candidate) address)
                          (error nil)))
                      mu4e-avatars-local-avatars))))
-    (and entry (mu4e-avatars--load-image (cdr entry)))))
+    (and entry (mu4e-avatars--load-image (cdr entry) size))))
 
 (defun mu4e-avatars--try-providers (email key providers)
   "Try PROVIDERS in order to resolve an avatar for EMAIL under KEY."
@@ -251,7 +289,8 @@ Returns nil when Emacs lacks SVG support."
          (mu4e-avatars--try-providers email key (cdr providers))))
       ('gravatar
        (mu4e-avatars--fetch
-        (format mu4e-avatars-gravatar-url key (* 2 mu4e-avatars-size))
+        (format mu4e-avatars-gravatar-url key
+                (* 2 (mu4e-avatars--pixel-size mu4e-avatars-size)))
         key
         (lambda (file)
           (if-let* ((image (mu4e-avatars--load-image file)))
@@ -260,7 +299,8 @@ Returns nil when Emacs lacks SVG support."
       ('favicon
        (if-let* ((domain (mu4e-avatars--domain email)))
            (mu4e-avatars--fetch
-            (format mu4e-avatars-favicon-url domain (* 2 mu4e-avatars-size))
+            (format mu4e-avatars-favicon-url domain
+                    (* 2 (mu4e-avatars--pixel-size mu4e-avatars-size)))
             key
             (lambda (file)
               (if-let* ((image (mu4e-avatars--load-image file)))
@@ -377,48 +417,57 @@ CALLBACK may run in any buffer; guard it with `with-current-buffer'."
 
 ;;; mu4e integration
 
-(defun mu4e-avatars--header-end ()
-  "Return the position just after the header block in the current buffer."
-  (save-excursion
-    (goto-char (point-min))
-    (while (and (not (eobp))
-                (looking-at "^[[:alpha:]][[:alnum:]-]*:"))
-      (forward-line 1)
-      (while (and (not (eobp)) (looking-at "^[ \t]"))
-        (forward-line 1)))
-    (point)))
-
 (defun mu4e-avatars--buffer-has-avatar-p ()
   "Return non-nil when the current buffer already shows an avatar."
   (seq-some (lambda (overlay) (overlay-get overlay 'mu4e-avatars))
             (overlays-in (point-min) (point-max))))
 
+(defun mu4e-avatars--from-value-start ()
+  "Return the position of the From value, or nil.
+Skips the `From:' label and any whitespace after it."
+  (save-excursion
+    (goto-char (point-min))
+    (when (re-search-forward "^From:[ \t]*" nil t)
+      (point))))
+
 (defun mu4e-avatars--insert-for-message (msg)
-  "Insert a sender avatar for MSG at the end of the header block."
+  "Insert a sender avatar for MSG into the From line of the view buffer."
   (let* ((from (car (mu4e-message-field msg :from)))
          (email (and from (mu4e-contact-email from)))
          (name (and from (mu4e-contact-name from))))
-    (when (and email (not (mu4e-avatars--buffer-has-avatar-p)))
+    (when (and email
+               (display-graphic-p)
+               (mu4e-avatars--from-value-start)
+               (not (mu4e-avatars--buffer-has-avatar-p)))
       (let* ((buffer (current-buffer))
-             (placeholder (or (mu4e-avatars-initials email name) ""))
-             overlay)
+             overlay cached)
         (let ((inhibit-read-only t))
           (save-excursion
-            (goto-char (mu4e-avatars--header-end))
+            (goto-char (mu4e-avatars--from-value-start))
             (let ((start (point)))
-              (insert " \n")
+              ;; The object replacement character is not whitespace, so
+              ;; mu4e's header alignment never consumes it.
+              (insert mu4e-avatars--placeholder " ")
               (setq overlay (make-overlay start (1+ start))))))
         (overlay-put overlay 'mu4e-avatars email)
-        (overlay-put overlay 'display placeholder)
         (overlay-put overlay 'help-echo
                      (if name (format "%s <%s>" name email) email))
-        (mu4e-avatars-get
-         email
-         (lambda (image)
-           (when (and image (buffer-live-p buffer) (overlay-buffer overlay))
-             (with-current-buffer buffer
-               (overlay-put overlay 'display image)
-               (force-window-update buffer)))))))))
+        ;; Show initials immediately, then ask the cache/fetcher.  When the
+        ;; image is already cached `mu4e-avatars-get' returns it directly
+        ;; (the callback is only used for pending resolutions).
+        (overlay-put overlay 'display
+                     (or (mu4e-avatars-initials email name) ""))
+        (setq cached
+              (mu4e-avatars-get
+               email
+               (lambda (image)
+                 (when (and image (buffer-live-p buffer)
+                            (overlay-buffer overlay))
+                   (with-current-buffer buffer
+                     (overlay-put overlay 'display image)
+                     (force-window-update buffer))))))
+        (when cached
+          (overlay-put overlay 'display cached))))))
 
 (defun mu4e-avatars--view-hook ()
   "Add the sender avatar to the current mu4e view buffer."
@@ -426,6 +475,45 @@ CALLBACK may run in any buffer; guard it with `with-current-buffer'."
     (condition-case err
         (mu4e-avatars--insert-for-message mu4e--view-message)
       (error (mu4e-avatars--message "view hook failed: %S" err)))))
+
+;;; Headers list
+
+(defun mu4e-avatars--headers-image (email)
+  "Return a headers-sized avatar for EMAIL, or nil.
+Only local and cached images plus generated initials are used; the
+headers list never triggers network requests."
+  (or (mu4e-avatars--local-image email mu4e-avatars-headers-size)
+      (mu4e-avatars--load-image
+       (mu4e-avatars--cache-file (mu4e-avatars--key email))
+       mu4e-avatars-headers-size)
+      (mu4e-avatars-initials email nil mu4e-avatars-headers-size)))
+
+(defun mu4e-avatars--headers-from-value (orig msg field)
+  "Prepend an avatar to the `:from' field value.
+ORIG is the original `mu4e~headers-field-value'; MSG and FIELD are
+passed through unchanged."
+  (let ((value (funcall orig msg field)))
+    (if (not (and (eq field :from) (display-graphic-p)))
+        value
+      (let* ((from (car (mu4e-message-field msg :from)))
+             (email (and from (mu4e-contact-email from)))
+             (image (and email (mu4e-avatars--headers-image email))))
+        (if image
+            (concat (propertize mu4e-avatars--placeholder 'display image)
+                    " " value)
+          value)))))
+
+(defun mu4e-avatars--headers-enable ()
+  "Advise mu4e's headers field renderer."
+  (unless (advice-member-p #'mu4e-avatars--headers-from-value
+                           'mu4e~headers-field-value)
+    (advice-add 'mu4e~headers-field-value :around
+                #'mu4e-avatars--headers-from-value)))
+
+(defun mu4e-avatars--headers-disable ()
+  "Remove the headers field advice."
+  (advice-remove 'mu4e~headers-field-value
+                 #'mu4e-avatars--headers-from-value))
 
 ;;;###autoload
 (define-minor-mode mu4e-avatars-mode
@@ -436,6 +524,19 @@ CALLBACK may run in any buffer; guard it with `with-current-buffer'."
   (if mu4e-avatars-mode
       (add-hook 'mu4e-view-rendered-hook #'mu4e-avatars--view-hook)
     (remove-hook 'mu4e-view-rendered-hook #'mu4e-avatars--view-hook)))
+
+;;;###autoload
+(define-minor-mode mu4e-avatars-headers-mode
+  "Show sender avatars in the From column of mu4e's headers list.
+Only local/cached images and generated initials are used; the list
+does not trigger network requests.  Open a message once to fill the
+cache for a sender."
+  :global t
+  :lighter nil
+  :group 'mu4e-avatars
+  (if mu4e-avatars-headers-mode
+      (mu4e-avatars--headers-enable)
+    (mu4e-avatars--headers-disable)))
 
 (provide 'mu4e-avatars)
 ;;; mu4e-avatars.el ends here

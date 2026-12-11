@@ -1,11 +1,12 @@
 # mu4e-avatars
 
 Show a sender avatar in the [mu4e](https://www.djcbsoftware.nl/code/mu/mu4e/)
-message view.
+message view (inline in the `From:` line) and in the `From` column of the
+headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.1.0-blue)
+![version](https://img.shields.io/badge/version-0.2.0-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -32,10 +33,22 @@ The chain is asynchronous and non-blocking:
 Nothing on the UI path waits for the network, so scrolling or opening a
 message is never slowed down by a lookup.
 
+In the **message view** the avatar is placed inline in the `From:` line, and
+the network chain runs as described above.  In the **headers list**
+(`mu4e-avatars-headers-mode`) the image is prepended to the `From` column of
+each row using only local/cached images and generated initials — a list with
+hundreds of senders never triggers network requests.  Open a message once to
+populate the cache for its sender.
+
+Both modes size the avatar to the current **line height** by default
+(`mu4e-avatars-size` / `mu4e-avatars-headers-size` set to `auto`), so rows do
+not become taller.
+
 ## Requirements
 
 - Emacs 29.1 or newer with SVG support (`(image-type-available-p 'svg)`)
-- mu4e 1.8 or newer (the message view is used through `mu4e-view-rendered-hook`)
+- mu4e 1.8 or newer (the message view is used through `mu4e-view-rendered-hook`;
+  the headers mode advises `mu4e~headers-field-value`)
 
 The favicon provider deliberately uses Google's favicon service because it
 returns PNG.  Emacs without ImageMagick cannot display `.ico` files, which is
@@ -58,7 +71,8 @@ Not on MELPA yet; install straight from GitHub.
   :straight (:host github :repo "eval-exec/mu4e-avatars")
   :after mu4e
   :config
-  (mu4e-avatars-mode 1))
+  (mu4e-avatars-mode 1)          ; message view
+  (mu4e-avatars-headers-mode 1)) ; headers list (optional)
 ```
 
 ### Manual
@@ -73,7 +87,8 @@ git clone https://github.com/eval-exec/mu4e-avatars ~/.emacs.d/lisp/mu4e-avatars
 (add-to-list 'load-path "~/.emacs.d/lisp/mu4e-avatars")
 (require 'mu4e-avatars)
 (with-eval-after-load 'mu4e
-  (mu4e-avatars-mode 1))
+  (mu4e-avatars-mode 1)
+  (mu4e-avatars-headers-mode 1))
 ```
 
 ## Configuration
@@ -85,9 +100,11 @@ Everything is optional; the defaults work out of the box.
   :after mu4e
   :config
   (mu4e-avatars-mode 1)
+  (mu4e-avatars-headers-mode 1)
 
-  ;; Pixel size (square).
-  (setq mu4e-avatars-size 48)
+  ;; Size in pixels, or `auto' to match the line height (default).
+  (setq mu4e-avatars-size 'auto
+        mu4e-avatars-headers-size 'auto)
 
   ;; Try Gravatar, then the domain's favicon, then initials.
   ;; Drop the network providers to stay fully offline.
@@ -106,6 +123,7 @@ Everything is optional; the defaults work out of the box.
 Commands and functions:
 
 - `M-x mu4e-avatars-mode` — toggle the view integration
+- `M-x mu4e-avatars-headers-mode` — toggle avatars in the headers list
 - `M-x mu4e-avatars-clear-cache` — delete every cached image
 - `(mu4e-avatars-get EMAIL &optional CALLBACK)` — resolve an avatar
   programmatically (used by the view integration)
@@ -148,17 +166,24 @@ initials, the same fallback chain used by Thunderbird's avatar add-ons.
   placeholder appears instantly.
 - Requested images are twice the display size for sharpness on HiDPI
   screens and are scaled once by Emacs when loaded.
+- `auto` sizing uses the line height, so an avatar never increases row
+  height in the view or the headers list.
+- The headers list draws only from local files, the disk cache and generated
+  initials; it never queues one HTTP request per row.
 
 A Rust/WebAssembly accelerator would not help: the expensive part is the
 network round-trip, not hashing or image decoding.
 
 ## Limitations
 
-- Message view only; the mu4e headers list does not show avatars.
+- Images only appear in graphical frames; terminal frames show no avatar.
 - Gravatar coverage is low outside developer circles — most senders fall
   through to a domain favicon or initials.
-- Headers must start at the top of the view buffer for avatar placement;
-  this is how mu4e renders messages.
+- The headers mode advises the internal `mu4e~headers-field-value`, so a
+  future mu4e refactor could require an update.  The view integration uses
+  the public `mu4e-view-rendered-hook`.
+- The view integration assumes a header block at the top of the buffer, with
+  a `From:` line, which is how mu4e renders messages.
 
 ## Development
 

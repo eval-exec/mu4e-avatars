@@ -10,12 +10,17 @@
 
 ;;; Code:
 
+(require 'base64)
 (require 'ert)
 (require 'mu4e-avatars)
 
 (defconst mu4e-avatars-test--svg
   (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">"
           "<rect width=\"10\" height=\"10\" fill=\"red\"/></svg>"))
+
+(defconst mu4e-avatars-test--png
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  "A 1x1 PNG, used as a cached avatar.")
 
 (defun mu4e-avatars-test--reset ()
   "Reset the in-memory cache before each test."
@@ -133,6 +138,96 @@
                (lambda (&rest _) (setq fetched t))))
       (should-not (mu4e-avatars-get email))
       (should-not fetched))))
+
+;;; Sizes
+
+(ert-deftest mu4e-avatars-test-pixel-size ()
+  (should (= (mu4e-avatars--pixel-size 32) 32))
+  (should (integerp (mu4e-avatars--pixel-size 'auto))))
+
+;;; View integration
+
+(ert-deftest mu4e-avatars-test-view-inserts-into-from-line ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let ((mu4e-avatars-providers '(initials)))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+              ((symbol-function 'mu4e-message-field)
+               (lambda (_msg _field)
+                 (list (list :name "Alice" :email "alice@example.com"))))
+              ((symbol-function 'mu4e-contact-name)
+               (lambda (contact) (plist-get contact :name)))
+              ((symbol-function 'mu4e-contact-email)
+               (lambda (contact) (plist-get contact :email))))
+      (with-temp-buffer
+        (insert "From: Alice <alice@example.com>\nSubject: X\n\nBody\n")
+        (mu4e-avatars--insert-for-message 'msg)
+        (should (string-match-p
+                 (regexp-quote (concat "From: " mu4e-avatars--placeholder " Alice"))
+                 (buffer-string)))
+        (should (seq-some (lambda (overlay)
+                            (overlay-get overlay 'mu4e-avatars))
+                          (overlays-in (point-min) (point-max))))))))
+
+(ert-deftest mu4e-avatars-test-view-uses-cached-image ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let* ((email "cached-view@example.com")
+         (key (mu4e-avatars--key email))
+         (image (create-image mu4e-avatars-test--svg 'svg t)))
+    (puthash key (list :state 'ready :image image) mu4e-avatars--cache)
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+              ((symbol-function 'mu4e-message-field)
+               (lambda (_msg _field)
+                 (list (list :name "Cached" :email email))))
+              ((symbol-function 'mu4e-contact-name)
+               (lambda (contact) (plist-get contact :name)))
+              ((symbol-function 'mu4e-contact-email)
+               (lambda (contact) (plist-get contact :email))))
+      (with-temp-buffer
+        (insert "From: Cached <cached-view@example.com>\nSubject: X\n\nBody\n")
+        (mu4e-avatars--insert-for-message 'msg)
+        (let ((overlay (seq-find (lambda (o) (overlay-get o 'mu4e-avatars))
+                                 (overlays-in (point-min) (point-max)))))
+          (should overlay)
+          ;; Regression: a warm cache must replace the initials, not be
+          ;; ignored because the callback is not called.
+          (should (eq (overlay-get overlay 'display) image)))))))
+
+;;; Headers list
+
+(ert-deftest mu4e-avatars-test-headers-image-from-cache ()
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (mu4e-avatars-headers-size 16)
+         (email "cached@example.com")
+         (file (mu4e-avatars--cache-file (mu4e-avatars--key email))))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (with-temp-file file
+              (set-buffer-multibyte nil)
+              (insert (base64-decode-string mu4e-avatars-test--png))))
+          (should (imagep (mu4e-avatars--headers-image email))))
+      (delete-directory dir t))))
+
+(ert-deftest mu4e-avatars-test-headers-from-value ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let ((mu4e-avatars-headers-size 16))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+              ((symbol-function 'mu4e-message-field)
+               (lambda (_msg _field)
+                 (list (list :name "Alice" :email "alice@example.com"))))
+              ((symbol-function 'mu4e-contact-email)
+               (lambda (contact) (plist-get contact :email))))
+      (let ((value (mu4e-avatars--headers-from-value
+                    (lambda (_msg _field) "Alice") 'msg :from)))
+        (should (string-prefix-p mu4e-avatars--placeholder value))
+        (should (imagep (get-text-property 0 'display value)))
+        (should (equal (mu4e-avatars--headers-from-value
+                        (lambda (_msg _field) "subj") 'msg :subject)
+                       "subj"))))))
 
 (provide 'mu4e-avatars-tests)
 ;;; mu4e-avatars-tests.el ends here
