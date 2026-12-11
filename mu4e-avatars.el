@@ -4,7 +4,7 @@
 
 ;; Author: Eval Exec <execvy@gmail.com>
 ;; URL: https://github.com/eval-exec/mu4e-avatars
-;; Version: 0.2.0
+;; Version: 0.3.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: mail, convenience, images
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -137,6 +137,18 @@ Set to nil to retry on every lookup."
 (defcustom mu4e-avatars-user-agent "mu4e-avatars/0.1"
   "User-Agent header sent with avatar requests."
   :type 'string)
+
+(defcustom mu4e-avatars-fetcher 'auto
+  "How avatar requests are performed.
+
+`auto'    use curl when it is available, otherwise `url-retrieve'
+`curl'    run curl as a child process: DNS, TLS and HTTP all happen
+          outside Emacs, so the main thread never blocks
+`url'     use `url-retrieve' in-process (simple, but hostname
+          resolution happens on the main thread)"
+  :type '(choice (const :tag "Prefer curl, fall back to url" auto)
+                 (const :tag "curl child process" curl)
+                 (const :tag "url-retrieve in-process" url)))
 
 (defcustom mu4e-avatars-verbose nil
   "When non-nil, log avatar resolution errors."
@@ -384,9 +396,9 @@ Return FILE when data was written, nil otherwise."
             (insert data)))
         file))))
 
-(defun mu4e-avatars--fetch (url key callback)
-  "Fetch URL asynchronously, storing the image in KEY's cache file.
-Call CALLBACK with the file name on success, nil on failure."
+(defun mu4e-avatars--fetch-url (url key callback)
+  "Fetch URL with `url-retrieve', storing data in KEY's cache file.
+CALLBACK receives the file name on success, nil on failure."
   (let ((destination (mu4e-avatars--cache-file key))
         (url-request-extra-headers
          `(("User-Agent" . ,mu4e-avatars-user-agent))))
@@ -406,6 +418,64 @@ Call CALLBACK with the file name on success, nil on failure."
       (error
        (mu4e-avatars--message "fetch failed for %s: %S" url err)
        (funcall callback nil)))))
+
+(defun mu4e-avatars--fetch-curl (url key callback)
+  "Fetch URL with a curl child process, storing data under KEY.
+DNS, TLS and HTTP run in the child process, so the Emacs main
+thread never blocks.  CALLBACK receives the file name on success,
+nil on failure."
+  (let* ((destination (mu4e-avatars--cache-file key))
+         (temp (concat destination ".part"))
+         (buffer (generate-new-buffer " *mu4e-avatars-fetch*")))
+    (make-directory (file-name-directory destination) t)
+    (ignore-errors (delete-file temp))
+    (condition-case err
+        (make-process
+         :name "mu4e-avatars-fetch"
+         :buffer buffer
+         :command (list "curl" "--fail" "--silent" "--show-error"
+                        "--location" "--max-time" "20" "--connect-timeout" "10"
+                        "--user-agent" mu4e-avatars-user-agent
+                        "--output" temp url)
+         :sentinel
+         (lambda (process _event)
+           (when (memq (process-status process) '(exit signal))
+             (let* ((size (and (eq (process-status process) 'exit)
+                               (zerop (process-exit-status process))
+                               (file-exists-p temp)
+                               (file-attribute-size (file-attributes temp))))
+                    (file nil))
+               (if (and size (> size 0))
+                   (progn
+                     (rename-file temp destination t)
+                     (setq file destination))
+                 (ignore-errors (delete-file temp)))
+               (when (buffer-live-p buffer)
+                 (kill-buffer buffer))
+               (funcall callback file)))))
+      (error
+       (mu4e-avatars--message "curl fetch failed for %s: %S" url err)
+       (when (buffer-live-p buffer)
+         (kill-buffer buffer))
+       (funcall callback nil)))))
+
+(defun mu4e-avatars--use-curl-p ()
+  "Return non-nil when requests should use a curl child process."
+  (and (pcase mu4e-avatars-fetcher
+         ('curl t)
+         ('auto (and (executable-find "curl") t))
+         (_ nil))
+       (executable-find "curl")
+       t))
+
+(defun mu4e-avatars--fetch (url key callback)
+  "Fetch URL asynchronously, storing the image in KEY's cache file.
+CALLBACK is called with the file name on success, nil on failure.
+Uses curl when `mu4e-avatars-fetcher' selects it, else in-process
+`url-retrieve'."
+  (if (mu4e-avatars--use-curl-p)
+      (mu4e-avatars--fetch-curl url key callback)
+    (mu4e-avatars--fetch-url url key callback)))
 
 ;;; Public API
 

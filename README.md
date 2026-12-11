@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.2.0-blue)
+![version](https://img.shields.io/badge/version-0.3.0-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -33,6 +33,12 @@ The chain is asynchronous and non-blocking:
 Nothing on the UI path waits for the network, so scrolling or opening a
 message is never slowed down by a lookup.
 
+By default (`mu4e-avatars-fetcher 'auto`) requests run through a **curl child
+process**: DNS resolution, TLS and HTTP all happen outside Emacs, so not even
+hostname lookup can block the main thread.  If curl is unavailable it falls
+back to `url-retrieve`, which is asynchronous too but resolves hostnames
+in-process (a normal `getaddrinfo` call that can block briefly).
+
 In the **message view** the avatar is placed inline in the `From:` line, and
 the network chain runs as described above.  In the **headers list**
 (`mu4e-avatars-headers-mode`) the image is prepended to the `From` column of
@@ -49,6 +55,8 @@ not become taller.
 - Emacs 29.1 or newer with SVG support (`(image-type-available-p 'svg)`)
 - mu4e 1.8 or newer (the message view is used through `mu4e-view-rendered-hook`;
   the headers mode advises `mu4e~headers-field-value`)
+- `curl` is recommended: it keeps DNS/HTTP off the Emacs main thread
+  (`mu4e-avatars-fetcher`)
 
 The favicon provider deliberately uses Google's favicon service because it
 returns PNG.  Emacs without ImageMagick cannot display `.ico` files, which is
@@ -105,6 +113,9 @@ Everything is optional; the defaults work out of the box.
   ;; Size in pixels, or `auto' to match the line height (default).
   (setq mu4e-avatars-size 'auto
         mu4e-avatars-headers-size 'auto)
+
+  ;; Keep DNS and HTTP outside the Emacs process (recommended).
+  (setq mu4e-avatars-fetcher 'curl)
 
   ;; Try Gravatar, then the domain's favicon, then initials.
   ;; Drop the network providers to stay fully offline.
@@ -163,6 +174,8 @@ initials, the same fallback chain used by Thunderbird's avatar add-ons.
 - Network lookups are asynchronous; a cold lookup costs one DNS/TLS request
   per provider in the chain (plus one per extra favicon candidate domain).
   With a warm cache there are zero requests.
+- With the curl fetcher, DNS resolution is in the child process too.  The
+  only work left on the main thread is a small file rename and image scaling.
 - Remote images are requested at no less than 64 px and downscaled to the
   line height, so favicons stay sharp.
 - 4xx responses are rejected by inspecting the HTTP status line, because some

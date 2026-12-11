@@ -185,6 +185,37 @@ Older Emacsen in CI may lack `imagep'."
       (should-not (mu4e-avatars-get email))
       (should-not fetched))))
 
+;;; Fetching
+
+(ert-deftest mu4e-avatars-test-curl-fetcher ()
+  (skip-unless (executable-find "curl"))
+  (skip-unless (image-type-available-p 'png))
+  (let* ((src (make-temp-file "mu4e-avatar-src" nil ".png"))
+         (dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (key "curl-fetcher-test")
+         (done nil)
+         (result :unset))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (with-temp-file src
+              (set-buffer-multibyte nil)
+              (insert (base64-decode-string mu4e-avatars-test--png))))
+          (mu4e-avatars--fetch-curl (concat "file://" src) key
+                                    (lambda (file)
+                                      (setq result file done t)))
+          (let ((deadline (+ (float-time) 10)))
+            (while (and (not done) (< (float-time) deadline))
+              (accept-process-output nil 0.05)))
+          (should done)
+          (should (stringp result))
+          (should (file-exists-p result))
+          (should (equal (file-attribute-size (file-attributes result))
+                         (file-attribute-size (file-attributes src)))))
+      (delete-directory dir t)
+      (delete-file src))))
+
 ;;; Sizes
 
 (ert-deftest mu4e-avatars-test-pixel-size ()
