@@ -1,0 +1,174 @@
+# mu4e-avatars
+
+Show a sender avatar in the [mu4e](https://www.djcbsoftware.nl/code/mu/mu4e/)
+message view.
+
+[![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
+
+![version](https://img.shields.io/badge/version-0.1.0-blue)
+![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
+
+## How it works
+
+Avatars are resolved by an ordered chain of **providers**, stopping at the
+first one that yields an image:
+
+| Provider   | Source                                        | Network | Notes |
+|------------|-----------------------------------------------|---------|-------|
+| `local`    | `mu4e-avatars-local-avatars`                  | no      | Exact address or regexp → image file |
+| `gravatar` | `gravatar.com/avatar/<md5(email)>?d=404`      | yes     | Only for people who registered at gravatar.com |
+| `favicon`  | `www.google.com/s2/favicons?domain=<domain>`  | yes     | Gives companies/newsletters a real logo |
+| `initials` | generated locally (coloured SVG monogram)     | no      | Always succeeds; used as the instant placeholder |
+
+The chain is asynchronous and non-blocking:
+
+1. The view renders immediately with generated initials.
+2. If no cached image exists, vendors are queried in the background with
+   `url-retrieve`.
+3. When an image arrives it replaces the placeholder and is cached under
+   `mu4e-avatars-cache-dir` (one file per sender).
+4. "No avatar found" is negatively cached for `mu4e-avatars-negative-cache-ttl`.
+
+Nothing on the UI path waits for the network, so scrolling or opening a
+message is never slowed down by a lookup.
+
+## Requirements
+
+- Emacs 29.1 or newer with SVG support (`(image-type-available-p 'svg)`)
+- mu4e 1.8 or newer (the message view is used through `mu4e-view-rendered-hook`)
+
+The favicon provider deliberately uses Google's favicon service because it
+returns PNG.  Emacs without ImageMagick cannot display `.ico` files, which is
+what many other favicon services return.
+
+## Installation
+
+Not on MELPA yet; install straight from GitHub.
+
+### `package-vc` (Emacs 29+)
+
+```elisp
+(package-vc-install "https://github.com/eval-exec/mu4e-avatars")
+```
+
+### straight.el
+
+```elisp
+(use-package mu4e-avatars
+  :straight (:host github :repo "eval-exec/mu4e-avatars")
+  :after mu4e
+  :config
+  (mu4e-avatars-mode 1))
+```
+
+### Manual
+
+Clone into a directory on `load-path`:
+
+```sh
+git clone https://github.com/eval-exec/mu4e-avatars ~/.emacs.d/lisp/mu4e-avatars
+```
+
+```elisp
+(add-to-list 'load-path "~/.emacs.d/lisp/mu4e-avatars")
+(require 'mu4e-avatars)
+(with-eval-after-load 'mu4e
+  (mu4e-avatars-mode 1))
+```
+
+## Configuration
+
+Everything is optional; the defaults work out of the box.
+
+```elisp
+(use-package mu4e-avatars
+  :after mu4e
+  :config
+  (mu4e-avatars-mode 1)
+
+  ;; Pixel size (square).
+  (setq mu4e-avatars-size 48)
+
+  ;; Try Gravatar, then the domain's favicon, then initials.
+  ;; Drop the network providers to stay fully offline.
+  (setq mu4e-avatars-providers '(local gravatar favicon initials))
+
+  ;; Hand-picked images win over everything else.
+  (setq mu4e-avatars-local-avatars
+        '(("boss@example.com"       . "~/pictures/boss.png")
+          ("@company\\.example$"    . "~/pictures/company.png")))
+
+  ;; Where downloaded images are remembered.
+  (setq mu4e-avatars-cache-dir
+        (expand-file-name "mu4e-avatars/" user-cache-directory)))
+```
+
+Commands and functions:
+
+- `M-x mu4e-avatars-mode` — toggle the view integration
+- `M-x mu4e-avatars-clear-cache` — delete every cached image
+- `(mu4e-avatars-get EMAIL &optional CALLBACK)` — resolve an avatar
+  programmatically (used by the view integration)
+
+## Privacy
+
+The `local` and `initials` providers never touch the network.  The two
+network providers do:
+
+- **Gravatar** receives `MD5(lowercase(email))`.  Common addresses can be
+  reversed with precomputed tables, so this is effectively a hashed address
+  lookup.  It is worth knowing that this leaks which senders you receive
+  mail from, to gravatar.com.
+- **Favicon** sends only the **domain** part of the address (e.g.
+  `example.com`), not the local part.
+
+To disable all external requests:
+
+```elisp
+(setq mu4e-avatars-providers '(local initials))
+```
+
+## Why not Gmail/Google profile photos?
+
+Gmail profile pictures are not part of the email and there is no
+address-keyed public endpoint for them.  The Gmail web client fetches them
+with the signed-in user's session via Google's People lookup; a mail client
+has no equivalent access.  GitHub avatars are only possible when you know the
+GitHub *username*, and mapping an arbitrary sender address to a username is
+unreliable — so this package sticks to Gravatar, domain favicons and
+initials, the same fallback chain used by Thunderbird's avatar add-ons.
+
+## Performance notes
+
+- The synchronous work per message is: read the `From` field, MD5 the
+  address, and hash-table/cache-file lookups.  That is microseconds.
+- Network lookups are asynchronous; a cold lookup costs one DNS/TLS request
+  per provider in the chain.  With a warm cache there are zero requests.
+- Generated initials are SVG images produced by Emacs itself, so the
+  placeholder appears instantly.
+- Requested images are twice the display size for sharpness on HiDPI
+  screens and are scaled once by Emacs when loaded.
+
+A Rust/WebAssembly accelerator would not help: the expensive part is the
+network round-trip, not hashing or image decoding.
+
+## Limitations
+
+- Message view only; the mu4e headers list does not show avatars.
+- Gravatar coverage is low outside developer circles — most senders fall
+  through to a domain favicon or initials.
+- Headers must start at the top of the view buffer for avatar placement;
+  this is how mu4e renders messages.
+
+## Development
+
+```sh
+make compile   # byte-compile
+make test      # run the ERT suite
+```
+
+CI runs both on Emacs 29.4 and 30.1.
+
+## License
+
+GPL-3.0-or-later.  See [LICENSE](LICENSE).
