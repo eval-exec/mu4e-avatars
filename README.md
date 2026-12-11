@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.6.0-blue)
+![version](https://img.shields.io/badge/version-0.6.1-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -33,6 +33,14 @@ The chain is asynchronous and non-blocking:
 
 Nothing on the UI path waits for the network, so scrolling or opening a
 message is never slowed down by a lookup.
+
+The cache is persistent: successful avatars are **content-addressed** files
+(`<key>-<content-hash>.<ext>`) referenced by a `<key>.path` pointer, and
+negative results are `<key>.missing` markers with their expiry.  A cache path
+therefore never changes content — important on Emacsen that cache decoded
+images by file name.  Legacy `<key>.png` files are migrated on first use.
+After an Emacs restart nothing is fetched again until a marker expires; a
+cached avatar is read from disk with no network traffic.
 
 By default (`mu4e-avatars-fetcher 'auto`) requests run through a **curl child
 process**: DNS resolution, TLS and HTTP all happen outside Emacs, so not even

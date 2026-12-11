@@ -124,7 +124,7 @@ size.  The avatars host also serves app bots whose login ends in
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.0"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.1"
   "User-Agent header sent with avatar requests."
   :type 'string)
 
@@ -171,9 +171,68 @@ STATE is `fetching', `ready', or `missing'."
 (defvar mu4e-avatars--cache (make-hash-table :test #'equal)
   "In-memory cache mapping identity keys to cache entries.")
 
-(defun mu4e-avatars--cache-file (key)
-  "Return the cache file name for KEY."
+(defun mu4e-avatars--legacy-file (key)
+  "Return the pre-0.6 cache file name for KEY."
   (expand-file-name (concat key ".png") mu4e-avatars-cache-dir))
+
+(defun mu4e-avatars--pointer-file (key)
+  "Return the pointer file storing KEY's current image."
+  (expand-file-name (concat key ".path") mu4e-avatars-cache-dir))
+
+(defun mu4e-avatars--read-pointer (key)
+  "Return the current cache image for KEY, or nil."
+  (let ((pointer (mu4e-avatars--pointer-file key)))
+    (when (file-readable-p pointer)
+      (let ((name (string-trim
+                   (with-temp-buffer
+                     (insert-file-contents pointer)
+                     (buffer-string)))))
+        (when (not (string-empty-p name))
+          (let ((file (expand-file-name name mu4e-avatars-cache-dir)))
+            (and (file-readable-p file) file)))))))
+
+(defun mu4e-avatars--write-pointer (key file)
+  "Point KEY's cache entry at FILE."
+  (let ((pointer (mu4e-avatars--pointer-file key)))
+    (make-directory (file-name-directory pointer) t)
+    (with-temp-file pointer
+      (insert (file-name-nondirectory file)))))
+
+(defun mu4e-avatars--adopt-download (temp key)
+  "Move downloaded TEMP into a content-addressed file for KEY.
+A cache path therefore never changes content, which matters on
+Emacsen that cache decoded images by file name.  Returns the new
+file name, or nil."
+  (when (and temp (file-exists-p temp))
+    (condition-case nil
+        (let* ((type (image-type-from-file-header temp))
+               (ext (pcase type
+                      ('png "png") ('jpeg "jpg") ('svg "svg")
+                      ('gif "gif") ('webp "webp") (_ "img")))
+               (sum (with-temp-buffer
+                      (set-buffer-multibyte nil)
+                      (insert-file-contents-literally temp)
+                      (md5 (buffer-string))))
+               (final (expand-file-name (format "%s-%s.%s" key sum ext)
+                                        mu4e-avatars-cache-dir)))
+          (make-directory (file-name-directory final) t)
+          (if (file-exists-p final)
+              (unless (equal (file-truename temp) (file-truename final))
+                (ignore-errors (delete-file temp)))
+            (rename-file temp final))
+          (mu4e-avatars--write-pointer key final)
+          final)
+      (error nil))))
+
+(defun mu4e-avatars--cache-file (key)
+  "Return the current cache image file for KEY, or its conventional path.
+Legacy `<key>.png' files are migrated to content-addressed names on
+first use."
+  (or (mu4e-avatars--read-pointer key)
+      (let ((legacy (mu4e-avatars--legacy-file key)))
+        (if (file-readable-p legacy)
+            (or (mu4e-avatars--adopt-download legacy key) legacy)
+          legacy))))
 
 (defun mu4e-avatars--negative-file (key)
   "Return the negative-cache marker file for KEY."
@@ -470,7 +529,7 @@ Return FILE when data was written, nil otherwise."
 (defun mu4e-avatars--fetch-url (url key callback)
   "Fetch URL with `url-retrieve', storing data in KEY's cache file.
 CALLBACK receives the file name on success, nil on failure."
-  (let ((destination (mu4e-avatars--cache-file key))
+  (let ((temp (expand-file-name (concat key ".part") mu4e-avatars-cache-dir))
         (url-request-extra-headers
          `(("User-Agent" . ,mu4e-avatars-user-agent))))
     (condition-case err
@@ -481,7 +540,8 @@ CALLBACK receives the file name on success, nil on failure."
                  (code (mu4e-avatars--http-status)))
              (unless (or (plist-get status :error)
                          (and code (>= code 400)))
-               (setq file (mu4e-avatars--store-response destination)))
+               (setq file (and (mu4e-avatars--store-response temp)
+                               (mu4e-avatars--adopt-download temp key))))
              (when (buffer-live-p (current-buffer))
                (kill-buffer (current-buffer)))
              (funcall callback file)))
@@ -493,10 +553,10 @@ CALLBACK receives the file name on success, nil on failure."
 (defun mu4e-avatars--fetch-curl (url key callback)
   "Fetch URL with a curl child process, storing data under KEY.
 CALLBACK receives the file name on success, nil on failure."
-  (let* ((destination (mu4e-avatars--cache-file key))
-         (temp (concat destination ".part"))
+  (let* ((temp (expand-file-name (concat key ".part")
+                                 mu4e-avatars-cache-dir))
          (buffer (generate-new-buffer " *mu4e-avatars-fetch*")))
-    (make-directory (file-name-directory destination) t)
+    (make-directory (file-name-directory temp) t)
     (ignore-errors (delete-file temp))
     (condition-case err
         (make-process
@@ -516,9 +576,7 @@ CALLBACK receives the file name on success, nil on failure."
                                (file-attribute-size (file-attributes temp))))
                     (file nil))
                (if (and size (> size 0))
-                   (progn
-                     (rename-file temp destination t)
-                     (setq file destination))
+                   (setq file (mu4e-avatars--adopt-download temp key))
                  (mu4e-avatars--message
                   "curl failed for %s (status %s): %s"
                   url (process-exit-status process)
@@ -689,9 +747,9 @@ CALLBACK is called once when a background lookup finishes."
   (interactive)
   (clrhash mu4e-avatars--cache)
   (when (file-directory-p mu4e-avatars-cache-dir)
-    (dolist (file (directory-files mu4e-avatars-cache-dir t
-                                   "\\`[0-9a-f]+\\.[a-z]+\\'"))
-      (ignore-errors (delete-file file))))
+    (dolist (file (directory-files mu4e-avatars-cache-dir t "\\`[^.]"))
+      (when (file-regular-p file)
+        (ignore-errors (delete-file file)))))
   (when (called-interactively-p 'interactive)
     (message "mu4e-avatars: cache cleared")))
 

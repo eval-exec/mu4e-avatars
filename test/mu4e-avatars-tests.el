@@ -239,6 +239,48 @@
           (should-not (file-exists-p (mu4e-avatars--negative-file key))))
       (delete-directory dir t))))
 
+(ert-deftest mu4e-avatars-test-content-addressed-cache ()
+  (skip-unless (image-type-available-p 'png))
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (key (md5 "content@example.com"))
+         (src1 (make-temp-file "src1" nil ".png"))
+         (src2 (make-temp-file "src2" nil ".png")))
+    (unwind-protect
+        (progn
+          (mu4e-avatars-test--write-image src1 mu4e-avatars-test--png)
+          ;; Same content with a trailing byte: different hash.
+          (let ((coding-system-for-write 'no-conversion))
+            (with-temp-file src2
+              (set-buffer-multibyte nil)
+              (insert (base64-decode-string mu4e-avatars-test--png))
+              (insert "x")))
+          (let ((first (mu4e-avatars--adopt-download src1 key))
+                (second (mu4e-avatars--adopt-download src2 key)))
+            (should (not (equal first second)))
+            (should (file-exists-p first))
+            (should (file-exists-p second))
+            (should (equal (mu4e-avatars--read-pointer key) second))
+            (should (equal (mu4e-avatars--cache-file key) second))))
+      (delete-directory dir t)
+      (delete-file src1)
+      (delete-file src2))))
+
+(ert-deftest mu4e-avatars-test-legacy-cache-is-migrated ()
+  (skip-unless (image-type-available-p 'png))
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (key (md5 "legacy@example.com"))
+         (legacy (mu4e-avatars--legacy-file key)))
+    (unwind-protect
+        (progn
+          (mu4e-avatars-test--write-image legacy mu4e-avatars-test--png)
+          (let ((current (mu4e-avatars--cache-file key)))
+            (should (not (equal current legacy)))
+            (should (file-exists-p current))
+            (should (mu4e-avatars--read-pointer key))))
+      (delete-directory dir t))))
+
 ;;; Providers
 
 (ert-deftest mu4e-avatars-test-chain-falls-through-to-missing ()
