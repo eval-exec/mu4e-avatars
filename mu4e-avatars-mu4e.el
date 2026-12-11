@@ -31,6 +31,7 @@
 (declare-function mu4e-contact-name "mu4e-contacts" (contact))
 (declare-function mu4e-contact-email "mu4e-contacts" (contact))
 (declare-function mu4e~headers-field-value "mu4e-headers" (msg field))
+(declare-function mu4e-get-headers-buffer "mu4e-headers" ())
 
 (defvar mu4e--view-message)
 (defvar mu4e-view-rendered-hook)
@@ -207,36 +208,41 @@ use their avatars after a message has been viewed once."
 ;;; Headers list
 
 (defun mu4e-avatars--headers-scan-actors ()
-  "Asynchronously learn GitHub actors for visible notification rows."
-  (when (and mu4e-avatars-headers-mode
-             (eq major-mode 'mu4e-headers-mode))
-    (let (rows identities)
-      (save-excursion
-        (goto-char (point-min))
-        (while (not (eobp))
-          (let* ((msg (get-text-property (point) 'msg))
-                 (from (and msg (car (mu4e-message-field msg :from))))
-                 (email (and from (mu4e-contact-email from)))
-                 (name (and from (mu4e-contact-name from)))
-                 (id (and msg (mu4e-message-field msg :message-id)))
-                 (path (and msg (mu4e-message-field msg :path))))
-            (when (and msg email)
-              (if (mu4e-avatars--github-notification-email-p email)
-                  (when (and id path
-                             (not (gethash id
-                                           mu4e-avatars--github-message->user)))
-                    (push (list path id name) rows))
-                ;; Non-GitHub senders are known immediately.
-                (push (mu4e-avatars-identity-create email name)
-                      identities))))
-          (forward-line 1)))
-      (when (and mu4e-avatars-headers-prefetch identities)
-        (mu4e-avatars-prefetch
-         identities
-         (lambda (identity _image)
-           (mu4e-avatars--update-headers-rows identity))))
-      (when rows
-        (mu4e-avatars--start-actor-scan (nreverse rows))))))
+  "Asynchronously learn GitHub actors for visible notification rows.
+Note: `mu4e-headers-found-hook' runs outside the headers buffer, so
+the buffer is looked up explicitly."
+  (when mu4e-avatars-headers-mode
+    (when-let* ((headers (or (and (fboundp 'mu4e-get-headers-buffer)
+                                  (mu4e-get-headers-buffer))
+                             (get-buffer "*mu4e-headers*"))))
+      (with-current-buffer headers
+        (let (rows identities)
+          (save-excursion
+            (goto-char (point-min))
+            (while (not (eobp))
+              (let* ((msg (get-text-property (point) 'msg))
+                     (from (and msg (car (mu4e-message-field msg :from))))
+                     (email (and from (mu4e-contact-email from)))
+                     (name (and from (mu4e-contact-name from)))
+                     (id (and msg (mu4e-message-field msg :message-id)))
+                     (path (and msg (mu4e-message-field msg :path))))
+                (when (and msg email)
+                  (if (mu4e-avatars--github-notification-email-p email)
+                      (when (and id path
+                                 (not (gethash id
+                                               mu4e-avatars--github-message->user)))
+                        (push (list path id name) rows))
+                    ;; Non-GitHub senders are known immediately.
+                    (push (mu4e-avatars-identity-create email name)
+                          identities))))
+              (forward-line 1)))
+          (when (and mu4e-avatars-headers-prefetch identities)
+            (mu4e-avatars-prefetch
+             identities
+             (lambda (identity _image)
+               (mu4e-avatars--update-headers-rows identity))))
+          (when rows
+            (mu4e-avatars--start-actor-scan (nreverse rows))))))))
 
 (defun mu4e-avatars--start-actor-scan (rows)
   "Run one grep over ROWS to read their `X-GitHub-Sender' headers.

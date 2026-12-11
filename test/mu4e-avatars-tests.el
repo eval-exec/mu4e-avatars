@@ -710,33 +710,36 @@
   (mu4e-avatars-test--reset)
   (let ((mu4e-avatars-headers-mode t)
         (prefetched nil)
-        (scanned nil))
-    (cl-letf (((symbol-function 'mu4e-message-field)
-               (lambda (msg field) (plist-get msg field)))
-              ((symbol-function 'mu4e-contact-name)
-               (lambda (contact) (plist-get contact :name)))
-              ((symbol-function 'mu4e-contact-email)
-               (lambda (contact) (plist-get contact :email)))
-              ((symbol-function 'mu4e-avatars-prefetch)
-               (lambda (identities _callback)
-                 (setq prefetched identities)))
-              ((symbol-function 'mu4e-avatars--start-actor-scan)
-               (lambda (rows) (setq scanned rows))))
-      (with-temp-buffer
-        (setq major-mode 'mu4e-headers-mode)
-        (insert
-         (propertize
-          "gh\n" 'msg (list :from '((:name "Nik" :email "notifications@github.com"))
-                            :message-id "gh-1" :path "/mail/gh"))
-         (propertize
-          "plain\n" 'msg (list :from '((:name "Alice" :email "alice@example.com"))
-                               :message-id "plain-1" :path "/mail/plain")))
-        (goto-char (point-min))
-        (mu4e-avatars--headers-scan-actors)
-        (should (= (length scanned) 1))
-        (should (= (length prefetched) 1))
-        (should (equal (mu4e-avatars-identity-email (car prefetched))
-                       "alice@example.com"))))))
+        (scanned nil)
+        (headers (get-buffer-create "*mu4e-headers*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer headers
+            (erase-buffer)
+            (insert
+             (propertize
+              "gh\n" 'msg (list :from '((:name "Nik" :email "notifications@github.com"))
+                                :message-id "gh-1" :path "/mail/gh"))
+             (propertize
+              "plain\n" 'msg (list :from '((:name "Alice" :email "alice@example.com"))
+                                   :message-id "plain-1" :path "/mail/plain"))))
+          (cl-letf (((symbol-function 'mu4e-message-field)
+                     (lambda (msg field) (plist-get msg field)))
+                    ((symbol-function 'mu4e-contact-name)
+                     (lambda (contact) (plist-get contact :name)))
+                    ((symbol-function 'mu4e-contact-email)
+                     (lambda (contact) (plist-get contact :email)))
+                    ((symbol-function 'mu4e-avatars-prefetch)
+                     (lambda (identities _callback)
+                       (setq prefetched identities)))
+                    ((symbol-function 'mu4e-avatars--start-actor-scan)
+                     (lambda (rows) (setq scanned rows))))
+            (mu4e-avatars--headers-scan-actors)
+            (should (= (length scanned) 1))
+            (should (= (length prefetched) 1))
+            (should (equal (mu4e-avatars-identity-email (car prefetched))
+                           "alice@example.com"))))
+      (kill-buffer headers))))
 
 (ert-deftest mu4e-avatars-test-updates-all-rows-of-same-actor ()
   (skip-unless (image-type-available-p 'png))
