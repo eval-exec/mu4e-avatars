@@ -129,7 +129,8 @@ use their avatars after a message has been viewed once."
   (when-let* ((headers (get-buffer "*mu4e-headers*"))
               (key (mu4e-avatars-identity-key identity)))
     (with-current-buffer headers
-      (let ((inhibit-read-only t))
+      (let ((inhibit-read-only t)
+            (changed nil))
         (save-excursion
           (goto-char (point-min))
           (while (not (eobp))
@@ -154,8 +155,12 @@ use their avatars after a message has been viewed once."
                            (image (and pos (mu4e-avatars--headers-image
                                             email name github))))
                       (when (and pos image)
-                        (put-text-property (1- pos) pos 'display image)))))))
-            (forward-line 1)))))))
+                        (put-text-property (1- pos) pos 'display image)
+                        (setq changed t)))))))
+            (forward-line 1))
+          (when changed
+            ;; Refresh immediately; no user input is required.
+            (force-window-update (current-buffer))))))))
 
 (defun mu4e-avatars--insert-for-message (msg)
   "Insert a sender avatar for MSG into the From line."
