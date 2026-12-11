@@ -289,6 +289,40 @@ Older Emacsen in CI may lack `imagep'."
           (should (mu4e-avatars-test--image-p (mu4e-avatars--headers-image email))))
       (delete-directory dir t))))
 
+(ert-deftest mu4e-avatars-test-headers-image-skips-github-email-cache ()
+  (skip-unless (image-type-available-p 'svg))
+  (skip-unless (image-type-available-p 'png))
+  (mu4e-avatars-test--reset)
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (mu4e-avatars-headers-size 16)
+         (email "notifications@github.com")
+         (file (mu4e-avatars--cache-file (mu4e-avatars--key email))))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'no-conversion))
+            (with-temp-file file
+              (set-buffer-multibyte nil)
+              (insert (base64-decode-string mu4e-avatars-test--png))))
+          ;; Without a known actor the stale email-keyed favicon must be
+          ;; ignored, so initials are used.
+          (let ((image (mu4e-avatars--headers-image email "nik gaffney")))
+            (should (mu4e-avatars-test--image-p image))
+            (should (eq (plist-get (cdr image) :type) 'svg)))
+          ;; With an actor, that actor's cached image is used.
+          (let* ((gh (mu4e-avatars--identity-key
+                      (list :email email :github "zzkt")))
+                 (gh-file (mu4e-avatars--cache-file gh)))
+            (let ((coding-system-for-write 'no-conversion))
+              (with-temp-file gh-file
+                (set-buffer-multibyte nil)
+                (insert (base64-decode-string mu4e-avatars-test--png))))
+            (should (eq (plist-get (cdr (mu4e-avatars--headers-image
+                                         email "nik gaffney" "zzkt"))
+                                   :type)
+                        'png))))
+      (delete-directory dir t))))
+
 (ert-deftest mu4e-avatars-test-headers-from-value ()
   (skip-unless (image-type-available-p 'svg))
   (mu4e-avatars-test--reset)
@@ -331,6 +365,7 @@ Older Emacsen in CI may lack `imagep'."
                        (pcase field
                          (:from (list (list :name "nik gaffney"
                                             :email "notifications@github.com")))
+                         (:message-id "id-123")
                          (:path file))))
                     ((symbol-function 'mu4e-contact-name)
                      (lambda (contact) (plist-get contact :name)))
@@ -340,7 +375,10 @@ Older Emacsen in CI may lack `imagep'."
             (should (equal (mu4e-avatars--identity-for-message 'msg)
                            (list :email "notifications@github.com"
                                  :name "nik gaffney"
-                                 :github "zzkt")))))
+                                 :github "zzkt")))
+            (should (equal (gethash "id-123"
+                                    mu4e-avatars--github-message->user)
+                           "zzkt"))))
       (delete-file file))))
 
 (ert-deftest mu4e-avatars-test-github-provider ()

@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.4.0-blue)
+![version](https://img.shields.io/badge/version-0.4.1-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -62,9 +62,12 @@ Different commenters therefore get their own avatars; the GitHub logo is only
 a fallback if that lookup fails.
 
 The headers list cannot do this cheaply: it would have to open and parse the
-headers of every notification row synchronously.  There a GitHub notification
-shows initials from the commenter's display name (e.g. `NG`); the real actor
-avatar appears in the message view.
+headers of every notification row synchronously.  It therefore ignores the
+email-keyed cache for GitHub notifications (which would only ever be the
+generic GitHub favicon) and shows initials from the commenter's display name
+(e.g. `NG`).  Once a notification has been viewed, its actor is remembered by
+message-id, so subsequent redraws of the list use that actor's real avatar for
+the row.
 
 ## Requirements
 

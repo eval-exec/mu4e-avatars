@@ -4,7 +4,7 @@
 
 ;; Author: Eval Exec <execvy@gmail.com>
 ;; URL: https://github.com/eval-exec/mu4e-avatars
-;; Version: 0.4.0
+;; Version: 0.4.1
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: mail, convenience, images
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -180,6 +180,9 @@ alone, and it is replaced visually by the image.")
 Maps an address key to a plist with `:state' (`ready', `fetching' or
 `missing'), `:image', `:expires' and `:callbacks'.")
 
+(defvar mu4e-avatars--github-message->user (make-hash-table :test #'equal)
+  "Map message-id to GitHub actor, learned when a message is viewed.")
+
 ;;; Helpers
 
 (defun mu4e-avatars--normalize (email)
@@ -189,6 +192,10 @@ Maps an address key to a plist with `:state' (`ready', `fetching' or
 (defun mu4e-avatars--key (email)
   "Return the cache key for EMAIL."
   (md5 (mu4e-avatars--normalize email)))
+
+(defun mu4e-avatars--github-notification-email-p (email)
+  "Return non-nil when EMAIL is GitHub's notification sender."
+  (and email (string= (downcase email) "notifications@github.com")))
 
 (defun mu4e-avatars--identity-key (identity)
   "Return the cache key for IDENTITY.
@@ -606,7 +613,7 @@ Skips the `From:' label and any whitespace after it."
 GitHub puts the actor's login in the `X-GitHub-Sender' header."
   (let* ((from (car (mu4e-message-field msg :from)))
          (email (and from (mu4e-contact-email from))))
-    (when (and email (string= (downcase email) "notifications@github.com"))
+    (when (mu4e-avatars--github-notification-email-p email)
       (let* ((raw (or (and (boundp 'mu4e--view-message)
                            (eq msg mu4e--view-message)
                            (boundp 'gnus-original-article-buffer)
@@ -620,11 +627,17 @@ GitHub puts the actor's login in the `X-GitHub-Sender' header."
         (and user (string-match-p "\\`[A-Za-z0-9-]+\\'" user) user)))))
 
 (defun mu4e-avatars--identity-for-message (msg)
-  "Return the avatar identity plist for MSG."
+  "Return the avatar identity plist for MSG.
+Also remembers GitHub actors by message-id so the headers list can
+use their avatars after the message has been viewed once."
   (let* ((from (car (mu4e-message-field msg :from)))
          (email (and from (mu4e-contact-email from)))
-         (name (and from (mu4e-contact-name from))))
-    (list :email email :name name :github (mu4e-avatars--github-sender msg))))
+         (name (and from (mu4e-contact-name from)))
+         (github (mu4e-avatars--github-sender msg)))
+    (when github
+      (when-let* ((id (mu4e-message-field msg :message-id)))
+        (puthash id github mu4e-avatars--github-message->user)))
+    (list :email email :name name :github github)))
 
 (defun mu4e-avatars--insert-for-message (msg)
   "Insert a sender avatar for MSG into the From line of the view buffer."
@@ -674,14 +687,23 @@ GitHub puts the actor's login in the `X-GitHub-Sender' header."
 
 ;;; Headers list
 
-(defun mu4e-avatars--headers-image (email &optional name)
-  "Return a headers-sized avatar for EMAIL and optional NAME.
+(defun mu4e-avatars--headers-image (email &optional name github)
+  "Return a headers-sized avatar for EMAIL, NAME and optional GITHUB.
 Only local and cached images plus generated initials are used; the
-headers list never triggers network requests."
+headers list never triggers network requests.  For GitHub
+notifications without a known actor (GITHUB nil), the email-keyed
+cache is skipped: such a file could only be the generic GitHub
+favicon and would hide every commenter's initials."
   (or (mu4e-avatars--local-image email mu4e-avatars-headers-size)
-      (mu4e-avatars--load-image
-       (mu4e-avatars--cache-file (mu4e-avatars--key email))
-       mu4e-avatars-headers-size)
+      (let ((key (if github
+                     (mu4e-avatars--identity-key
+                      (list :email email :github github))
+                   (mu4e-avatars--key email))))
+        (unless (and (null github)
+                     (mu4e-avatars--github-notification-email-p email))
+          (mu4e-avatars--load-image
+           (mu4e-avatars--cache-file key)
+           mu4e-avatars-headers-size)))
       (mu4e-avatars-initials email name mu4e-avatars-headers-size)))
 
 (defun mu4e-avatars--headers-from-value (orig msg field)
@@ -694,7 +716,12 @@ passed through unchanged."
       (let* ((from (car (mu4e-message-field msg :from)))
              (email (and from (mu4e-contact-email from)))
              (name (and from (mu4e-contact-name from)))
-             (image (and email (mu4e-avatars--headers-image email name))))
+             (github
+              (and (mu4e-avatars--github-notification-email-p email)
+                   (gethash (mu4e-message-field msg :message-id)
+                            mu4e-avatars--github-message->user)))
+             (image (and email
+                         (mu4e-avatars--headers-image email name github))))
         (if image
             (concat (propertize mu4e-avatars--placeholder 'display image)
                     " " value)
