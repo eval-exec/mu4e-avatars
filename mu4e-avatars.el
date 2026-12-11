@@ -607,13 +607,15 @@ GitHub puts the actor's login in the `X-GitHub-Sender' header."
   (let* ((from (car (mu4e-message-field msg :from)))
          (email (and from (mu4e-contact-email from))))
     (when (and email (string= (downcase email) "notifications@github.com"))
-      (let* ((raw (or (mu4e-avatars--message-header msg "X-GitHub-Sender")
-                      (and (boundp 'gnus-original-article-buffer)
+      (let* ((raw (or (and (boundp 'mu4e--view-message)
+                           (eq msg mu4e--view-message)
+                           (boundp 'gnus-original-article-buffer)
                            (buffer-live-p gnus-original-article-buffer)
                            (with-current-buffer gnus-original-article-buffer
                              (save-excursion
                                (goto-char (point-min))
-                               (mail-fetch-field "x-github-sender"))))))
+                               (mail-fetch-field "x-github-sender"))))
+                      (mu4e-avatars--message-header msg "X-GitHub-Sender")))
              (user (and raw (string-trim raw))))
         (and user (string-match-p "\\`[A-Za-z0-9-]+\\'" user) user)))))
 
