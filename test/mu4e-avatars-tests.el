@@ -203,6 +203,7 @@ Older Emacsen in CI may lack `imagep'."
 ;;; Headers list
 
 (ert-deftest mu4e-avatars-test-headers-image-from-cache ()
+  (skip-unless (image-type-available-p 'png))
   (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
          (mu4e-avatars-cache-dir (file-name-as-directory dir))
          (mu4e-avatars-headers-size 16)
