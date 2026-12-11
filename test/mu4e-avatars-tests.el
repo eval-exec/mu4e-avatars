@@ -27,6 +27,11 @@
   "Reset the in-memory cache before each test."
   (clrhash mu4e-avatars--cache))
 
+(defun mu4e-avatars-test--image-p (object)
+  "Non-nil when OBJECT is an Emacs image.
+Older Emacsen in CI may lack `imagep'."
+  (and (consp object) (eq (car object) 'image)))
+
 ;;; Pure helpers
 
 (ert-deftest mu4e-avatars-test-normalize-and-key ()
@@ -55,7 +60,7 @@
 (ert-deftest mu4e-avatars-test-initials-image ()
   (skip-unless (image-type-available-p 'svg))
   (mu4e-avatars-test--reset)
-  (should (imagep (mu4e-avatars-initials "x@example.com" "Eval Exec"))))
+  (should (mu4e-avatars-test--image-p (mu4e-avatars-initials "x@example.com" "Eval Exec"))))
 
 ;;; Provider chain
 
@@ -79,7 +84,7 @@
         (mu4e-avatars--refresh email key nil)
         (let ((entry (gethash key mu4e-avatars--cache)))
           (should (eq (plist-get entry :state) 'ready))
-          (should (imagep (plist-get entry :image))))))))
+          (should (mu4e-avatars-test--image-p (plist-get entry :image))))))))
 
 (ert-deftest mu4e-avatars-test-local-provider ()
   (skip-unless (image-type-available-p 'svg))
@@ -95,7 +100,7 @@
             (mu4e-avatars--refresh email key nil)
             (let ((entry (gethash key mu4e-avatars--cache)))
               (should (eq (plist-get entry :state) 'ready))
-              (should (imagep (plist-get entry :image))))))
+              (should (mu4e-avatars-test--image-p (plist-get entry :image))))))
       (delete-file file))))
 
 (ert-deftest mu4e-avatars-test-regexp-local-provider ()
@@ -107,7 +112,7 @@
         (progn
           (with-temp-file file (insert mu4e-avatars-test--svg))
           (let ((mu4e-avatars-local-avatars `(("@example\\.com$" . ,file))))
-            (should (imagep (mu4e-avatars--local-image email)))))
+            (should (mu4e-avatars-test--image-p (mu4e-avatars--local-image email)))))
       (delete-file file))))
 
 ;;; Public API
@@ -209,7 +214,7 @@
             (with-temp-file file
               (set-buffer-multibyte nil)
               (insert (base64-decode-string mu4e-avatars-test--png))))
-          (should (imagep (mu4e-avatars--headers-image email))))
+          (should (mu4e-avatars-test--image-p (mu4e-avatars--headers-image email))))
       (delete-directory dir t))))
 
 (ert-deftest mu4e-avatars-test-headers-from-value ()
@@ -225,7 +230,7 @@
       (let ((value (mu4e-avatars--headers-from-value
                     (lambda (_msg _field) "Alice") 'msg :from)))
         (should (string-prefix-p mu4e-avatars--placeholder value))
-        (should (imagep (get-text-property 0 'display value)))
+        (should (mu4e-avatars-test--image-p (get-text-property 0 'display value)))
         (should (equal (mu4e-avatars--headers-from-value
                         (lambda (_msg _field) "subj") 'msg :subject)
                        "subj"))))))
