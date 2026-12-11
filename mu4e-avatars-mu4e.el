@@ -34,7 +34,17 @@
 
 (defvar mu4e--view-message)
 (defvar mu4e-view-rendered-hook)
+(defvar mu4e-headers-found-hook)
 (defvar gnus-original-article-buffer)
+(defvar mu4e-avatars-headers-mode)
+
+(defcustom mu4e-avatars-headers-prefetch t
+  "Prefetch avatars for senders visible in the headers list.
+GitHub actors are read with one batch child process; every sender
+then resolves through `mu4e-avatars-providers' at most
+`mu4e-avatars-prefetch-concurrency' at a time."
+  :type 'boolean
+  :group 'mu4e-avatars)
 
 (defcustom mu4e-avatars-headers-size 'auto
   "Avatar size for the headers list, in pixels or `auto'.
@@ -43,7 +53,10 @@
   :group 'mu4e-avatars)
 
 (defvar mu4e-avatars--github-message->user (make-hash-table :test #'equal)
-  "Map message-id to GitHub actor, learned when a message is viewed.")
+  "Map message-id to GitHub actor, learned from viewing or scanning.")
+
+(defvar mu4e-avatars--actor-scan-process nil
+  "Batch process currently reading `X-GitHub-Sender' headers.")
 
 ;;; Identity from a message
 
@@ -193,6 +206,105 @@ use their avatars after a message has been viewed once."
 
 ;;; Headers list
 
+(defun mu4e-avatars--headers-scan-actors ()
+  "Asynchronously learn GitHub actors for visible notification rows."
+  (when (and mu4e-avatars-headers-mode
+             (eq major-mode 'mu4e-headers-mode))
+    (let (rows identities)
+      (save-excursion
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let* ((msg (get-text-property (point) 'msg))
+                 (from (and msg (car (mu4e-message-field msg :from))))
+                 (email (and from (mu4e-contact-email from)))
+                 (name (and from (mu4e-contact-name from)))
+                 (id (and msg (mu4e-message-field msg :message-id)))
+                 (path (and msg (mu4e-message-field msg :path))))
+            (when (and msg email)
+              (if (mu4e-avatars--github-notification-email-p email)
+                  (when (and id path
+                             (not (gethash id
+                                           mu4e-avatars--github-message->user)))
+                    (push (list path id name) rows))
+                ;; Non-GitHub senders are known immediately.
+                (push (mu4e-avatars-identity-create email name)
+                      identities))))
+          (forward-line 1)))
+      (when (and mu4e-avatars-headers-prefetch identities)
+        (mu4e-avatars-prefetch
+         identities
+         (lambda (identity _image)
+           (mu4e-avatars--update-headers-rows identity))))
+      (when rows
+        (mu4e-avatars--start-actor-scan (nreverse rows))))))
+
+(defun mu4e-avatars--start-actor-scan (rows)
+  "Run one grep over ROWS to read their `X-GitHub-Sender' headers.
+ROWS is a list of (PATH MESSAGE-ID NAME)."
+  (when (executable-find "grep")
+    (when (process-live-p mu4e-avatars--actor-scan-process)
+      (delete-process mu4e-avatars--actor-scan-process))
+    (let ((info (make-hash-table :test #'equal))
+          (buffer (generate-new-buffer " *mu4e-avatars-actors*")))
+      (dolist (row rows)
+        (puthash (car row) row info))
+      (setq mu4e-avatars--actor-scan-process
+            (make-process
+             :name "mu4e-avatars-actors"
+             :buffer buffer
+             :noquery t
+             :command (append (list "grep" "-m1" "-i" "-H"
+                                    "^X-GitHub-Sender:")
+                              (mapcar #'car rows))
+             :sentinel
+             (lambda (process _event)
+               (when (memq (process-status process) '(exit signal))
+                 (mu4e-avatars--apply-actor-scan buffer info)
+                 (when (buffer-live-p buffer)
+                   (kill-buffer buffer)))))))))
+
+(defun mu4e-avatars--apply-actor-scan (buffer info)
+  "Parse actor scan output in BUFFER and refresh matching rows.
+INFO maps paths to (PATH MESSAGE-ID NAME)."
+  (let ((identities nil)
+        (case-fold-search t))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((line (buffer-substring-no-properties
+                       (line-beginning-position) (line-end-position))))
+            ;; grep -H prints "PATH:X-GitHub-Sender: LOGIN".  The path
+            ;; group is greedy because paths may contain colons.
+            (when (string-match
+                   "\\`\\(.*\\):X-GitHub-Sender:[ \t]*\\(.+\\)\\'" line)
+              (let* ((path (match-string 1 line))
+                     (user (string-trim (match-string 2 line)))
+                     (row (gethash path info)))
+                (when (and row
+                           (string-match-p
+                            "\\`[A-Za-z0-9-]+\\(?:\\[bot\\]\\)?\\'" user))
+                  (puthash (nth 1 row) user
+                           mu4e-avatars--github-message->user)
+                  (push (mu4e-avatars-identity-create
+                         "notifications@github.com" (nth 2 row) user)
+                        identities)))))
+          (forward-line 1))))
+    (let ((seen (make-hash-table :test #'equal))
+          (pending nil))
+      (dolist (identity identities)
+        (let ((key (mu4e-avatars-identity-key identity)))
+          (unless (gethash key seen)
+            (puthash key t seen)
+            ;; Cached actors refresh immediately.
+            (mu4e-avatars--update-headers-rows identity)
+            (push identity pending))))
+      (when (and mu4e-avatars-headers-prefetch pending)
+        (mu4e-avatars-prefetch
+         (nreverse pending)
+         (lambda (identity _image)
+           (mu4e-avatars--update-headers-rows identity)))))))
+
 (defun mu4e-avatars--headers-image (email &optional name github)
   "Return a headers-sized avatar for EMAIL, NAME and optional GITHUB.
 Only local/cached images and initials are used; the headers list
@@ -265,7 +377,13 @@ does not trigger network requests."
   :lighter nil
   :group 'mu4e-avatars
   (if mu4e-avatars-headers-mode
-      (mu4e-avatars--headers-enable)
+      (progn
+        (mu4e-avatars--headers-enable)
+        (add-hook 'mu4e-headers-found-hook
+                  #'mu4e-avatars--headers-scan-actors))
+    (remove-hook 'mu4e-headers-found-hook
+                 #'mu4e-avatars--headers-scan-actors)
+    (mu4e-avatars-cancel-prefetch)
     (mu4e-avatars--headers-disable)))
 
 (provide 'mu4e-avatars-mu4e)

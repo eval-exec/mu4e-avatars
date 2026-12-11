@@ -124,7 +124,7 @@ size.  The avatars host also serves app bots whose login ends in
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.5.0"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.0"
   "User-Agent header sent with avatar requests."
   :type 'string)
 
@@ -141,6 +141,11 @@ a function is called as (URL KEY CALLBACK) and must follow the
                  (const :tag "curl child process" curl)
                  (const :tag "url-retrieve in-process" url)
                  function))
+
+(defcustom mu4e-avatars-prefetch-concurrency 2
+  "Maximum number of avatars resolved in parallel by prefetching.
+Each resolution may perform one or more sequential HTTP requests."
+  :type 'integer)
 
 (defcustom mu4e-avatars-verbose nil
   "When non-nil, log avatar resolution errors."
@@ -169,6 +174,30 @@ STATE is `fetching', `ready', or `missing'."
 (defun mu4e-avatars--cache-file (key)
   "Return the cache file name for KEY."
   (expand-file-name (concat key ".png") mu4e-avatars-cache-dir))
+
+(defun mu4e-avatars--negative-file (key)
+  "Return the negative-cache marker file for KEY."
+  (expand-file-name (concat key ".missing") mu4e-avatars-cache-dir))
+
+(defun mu4e-avatars--read-negative (key)
+  "Return the persisted negative expiry for KEY, or nil."
+  (let ((file (mu4e-avatars--negative-file key)))
+    (when (file-readable-p file)
+      (condition-case nil
+          (with-temp-buffer
+            (insert-file-contents file)
+            (string-to-number (buffer-string)))
+        (error nil)))))
+
+(defun mu4e-avatars--write-negative (key expires)
+  "Persist EXPIRES for KEY, or delete the marker when EXPIRES is nil."
+  (let ((file (mu4e-avatars--negative-file key)))
+    (if expires
+        (progn
+          (make-directory (file-name-directory file) t)
+          (with-temp-file file
+            (insert (number-to-string expires))))
+      (ignore-errors (delete-file file)))))
 
 (defun mu4e-avatars--message (format-string &rest args)
   "Log a message when `mu4e-avatars-verbose' is set."
@@ -219,16 +248,20 @@ from the content because servers sometimes serve JPEG from a
   (mu4e-avatars-image-from-file (mu4e-avatars--cache-file key)))
 
 (defun mu4e-avatars--finish (key image state)
-  "Store IMAGE for KEY as STATE and run pending callbacks once."
+  "Store IMAGE for KEY as STATE and run pending callbacks once.
+Negative results are persisted so a restart does not retry them."
   (let* ((entry (gethash key mu4e-avatars--cache))
-         (callbacks (and entry (mu4e-avatars--cache-entry-callbacks entry))))
+         (callbacks (and entry (mu4e-avatars--cache-entry-callbacks entry)))
+         (expires (and (eq state 'missing)
+                       mu4e-avatars-negative-cache-ttl
+                       (+ (float-time) mu4e-avatars-negative-cache-ttl))))
+    (when (eq state 'missing)
+      (mu4e-avatars--write-negative key expires))
+    (when (eq state 'ready)
+      (mu4e-avatars--write-negative key nil))
     (puthash key
              (mu4e-avatars--cache-entry-create
-              :state state
-              :image image
-              :expires (and (eq state 'missing)
-                            mu4e-avatars-negative-cache-ttl
-                            (+ (float-time) mu4e-avatars-negative-cache-ttl)))
+              :state state :image image :expires expires)
              mu4e-avatars--cache)
     (dolist (callback callbacks)
       (condition-case err
@@ -560,13 +593,91 @@ callback is not called when an image is already cached."
           (_
            (if-let* ((image (mu4e-avatars--cached-image key)))
                (progn
+                 (mu4e-avatars--write-negative key nil)
                  (puthash key
                           (mu4e-avatars--cache-entry-create
                            :state 'ready :image image)
                           mu4e-avatars--cache)
                  image)
-             (mu4e-avatars--start identity key callback)
-             nil)))))))
+             ;; Survive restarts: a fresh negative marker means this
+             ;; sender had no avatar, so do not hit the network again.
+             (let ((expires (mu4e-avatars--read-negative key)))
+               (if (and expires (> expires (float-time)))
+                   (progn
+                     (puthash key
+                              (mu4e-avatars--cache-entry-create
+                               :state 'missing :expires expires)
+                              mu4e-avatars--cache)
+                     nil)
+                 (when expires
+                   (mu4e-avatars--write-negative key nil))
+                 (mu4e-avatars--start identity key callback)
+                 nil)))))))))
+
+;;; Prefetching
+
+(defvar mu4e-avatars--prefetch-queue nil
+  "Queue of (IDENTITY . CALLBACK) pending prefetch.")
+
+(defvar mu4e-avatars--prefetch-active 0
+  "Number of prefetch resolutions currently in flight.")
+
+(defvar mu4e-avatars--prefetch-queued (make-hash-table :test #'equal)
+  "Identity keys already enqueued for prefetch.")
+
+(defun mu4e-avatars-prefetch (identities &optional callback)
+  "Resolve IDENTITIES in the background with limited concurrency.
+Resolutions run at most `mu4e-avatars-prefetch-concurrency' at a
+time, across all callers.  CALLBACK, if non-nil, is called as
+\(IDENTITY IMAGE) for identities that had to be resolved; cached
+and already-in-flight identities are skipped."
+  (dolist (identity identities)
+    (let ((key (mu4e-avatars-identity-key identity)))
+      (unless (gethash key mu4e-avatars--prefetch-queued)
+        (puthash key t mu4e-avatars--prefetch-queued)
+        (setq mu4e-avatars--prefetch-queue
+              (append mu4e-avatars--prefetch-queue
+                      (list (cons identity callback)))))))
+  (mu4e-avatars--prefetch-next))
+
+(defun mu4e-avatars--prefetch-next ()
+  "Start queued prefetches up to the concurrency limit."
+  (while (and mu4e-avatars--prefetch-queue
+              (< mu4e-avatars--prefetch-active
+                 (max 1 mu4e-avatars-prefetch-concurrency)))
+    (let* ((item (pop mu4e-avatars--prefetch-queue))
+           (identity (car item))
+           (callback (cdr item))
+           (key (mu4e-avatars-identity-key identity))
+           (entry (gethash key mu4e-avatars--cache))
+           (state (and entry (mu4e-avatars--cache-entry-state entry))))
+      (remhash key mu4e-avatars--prefetch-queued)
+      (cond
+       ;; Already available or in flight; nothing to start.
+       ((memq state '(ready fetching)) nil)
+       ;; Fresh negative result; do not retry yet.
+       ((and (eq state 'missing)
+             (mu4e-avatars--cache-entry-expires entry)
+             (< (float-time) (mu4e-avatars--cache-entry-expires entry)))
+        nil)
+       (t
+        (cl-incf mu4e-avatars--prefetch-active)
+        (let ((image
+               (mu4e-avatars-resolve
+                identity
+                (lambda (image)
+                  (cl-decf mu4e-avatars--prefetch-active)
+                  (when callback (funcall callback identity image))
+                  (mu4e-avatars--prefetch-next)))))
+          (when image
+            (cl-decf mu4e-avatars--prefetch-active)
+            (when callback (funcall callback identity image))
+            (mu4e-avatars--prefetch-next))))))))
+
+(defun mu4e-avatars-cancel-prefetch ()
+  "Discard queued prefetch requests; in-flight ones still finish."
+  (setq mu4e-avatars--prefetch-queue nil)
+  (clrhash mu4e-avatars--prefetch-queued))
 
 (defun mu4e-avatars-get (email &optional callback)
   "Return an avatar image for EMAIL, or nil.

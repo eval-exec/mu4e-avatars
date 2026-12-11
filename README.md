@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.5.0-blue)
+![version](https://img.shields.io/badge/version-0.6.0-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -62,14 +62,15 @@ username.  App bots — whose login ends in `[bot]` — are included, since the
 `avatars` host serves them while `github.com/<login>.png` returns 404.  The
 GitHub logo is only a fallback if that lookup fails.
 
-The headers list cannot do this cheaply: it would have to open and parse the
-headers of every notification row synchronously.  It therefore ignores the
-email-keyed cache for GitHub notifications (which would only ever be the
-generic GitHub favicon) and shows initials from the commenter's display name
-(e.g. `NG`).  Once a notification has been viewed, its actor is remembered by
-message-id, so subsequent redraws of the list use that actor's real avatar for
-the row.  Rows are also refreshed in place as soon as a view resolves an
-avatar; no manual `g` is needed.
+The headers list learns actors without blocking: one batch child process
+(`grep`) reads `X-GitHub-Sender` for every visible GitHub row and maps each
+message-id to its actor.  With `mu4e-avatars-headers-prefetch` enabled
+(default), every visible sender then resolves through the normal provider
+chain — at most `mu4e-avatars-prefetch-concurrency` identities at a time
+(default **2**) — and rows update as images arrive.  The email-keyed cache is
+ignored for GitHub notifications without a known actor (it could only be the
+generic GitHub favicon), so those rows show display-name initials until the
+actor is known.
 
 ## Architecture
 
@@ -107,6 +108,8 @@ Public API:
 - `(mu4e-avatars-get EMAIL &optional CALLBACK)` — convenience wrapper.
 - `(mu4e-avatars-identity-create EMAIL &optional NAME GITHUB)`.
 - `(mu4e-avatars-register-provider SYMBOL FUNCTION)`.
+- `(mu4e-avatars-prefetch IDENTITIES &optional CALLBACK)` and
+  `(mu4e-avatars-cancel-prefetch)`.
 - `mu4e-avatars-clear-cache`.
 
 ## Requirements
@@ -116,6 +119,7 @@ Public API:
   the headers mode advises `mu4e~headers-field-value`)
 - `curl` is recommended: it keeps DNS/HTTP off the Emacs main thread
   (`mu4e-avatars-fetcher`)
+- `grep` for the headers actor scan (any POSIX system)
 
 The favicon provider deliberately uses Google's favicon service because it
 returns PNG.  Emacs without ImageMagick cannot display `.ico` files, which is
@@ -176,6 +180,10 @@ Everything is optional; the defaults work out of the box.
   ;; Keep DNS and HTTP outside the Emacs process (recommended).
   (setq mu4e-avatars-fetcher 'curl)
 
+  ;; Prefetch avatars for visible senders, at most 2 at a time.
+  (setq mu4e-avatars-headers-prefetch t)
+  (setq mu4e-avatars-prefetch-concurrency 2)
+
   ;; Try GitHub actor, Gravatar, the domain's favicon, then initials.
   ;; Drop the network providers to stay fully offline.
   (setq mu4e-avatars-providers '(local github gravatar favicon initials))
@@ -194,9 +202,12 @@ Commands and functions:
 
 - `M-x mu4e-avatars-mode` — toggle the view integration
 - `M-x mu4e-avatars-headers-mode` — toggle avatars in the headers list
-- `M-x mu4e-avatars-clear-cache` — delete every cached image
-- `(mu4e-avatars-get EMAIL &optional CALLBACK)` — resolve an avatar
-  programmatically (used by the view integration)
+- `M-x mu4e-avatars-clear-cache` — delete every cached image and negative marker
+- `(mu4e-avatars-resolve IDENTITY &optional CALLBACK)` — identity-based resolution
+- `(mu4e-avatars-get EMAIL &optional CALLBACK)` — resolve an avatar by address
+- `(mu4e-avatars-prefetch IDENTITIES &optional CALLBACK)` — queue background
+  resolutions at `mu4e-avatars-prefetch-concurrency`; a callback runs per identity
+- `(mu4e-avatars-cancel-prefetch)` — drop queued prefetches (in-flight ones finish)
 
 ## Privacy
 
@@ -209,6 +220,14 @@ network providers do:
   mail from, to gravatar.com.
 - **Favicon** sends only the **domain** part of the address (e.g.
   `example.com`), not the local part.
+- **GitHub** sends the actor login (from `X-GitHub-Sender`) to
+  `avatars.githubusercontent.com`.
+
+**Prefetching matters for privacy:** with `mu4e-avatars-headers-prefetch`
+enabled (the default), merely rendering a headers list resolves avatars for
+*every visible sender*, which can mean many lookups.  Set it to nil to only
+use local and already-cached images in the list; opening a message then
+resolves that one sender.
 
 To disable all external requests:
 
@@ -243,6 +262,11 @@ initials, the same fallback chain used by Thunderbird's avatar add-ons.
   placeholder appears instantly.
 - Requested images are twice the display size for sharpness on HiDPI
   screens and are scaled once by Emacs when loaded.
+- The headers actor scan is a single child process, not one per row.
+- Prefetching is throttled by `mu4e-avatars-prefetch-concurrency` (default 2)
+  and shared across scans.
+- Both positive (image files) and negative (`<key>.missing` markers)
+  results persist across restarts, so a sender is not fetched twice.
 - `auto` sizing uses the line height, so an avatar never increases row
   height in the view or the headers list.
 - The headers list draws only from local files, the disk cache and generated

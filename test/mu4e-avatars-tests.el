@@ -25,10 +25,28 @@
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
   "A 1x1 PNG, used as a cached avatar.")
 
+(defconst mu4e-avatars-test--cache-dir
+  (file-name-as-directory (make-temp-file "mu4e-avatars-test-cache-" t))
+  "Isolated cache directory for the test session.")
+
+(setq mu4e-avatars-cache-dir mu4e-avatars-test--cache-dir)
+
+(add-hook 'kill-emacs-hook
+          (lambda ()
+            (ignore-errors
+              (delete-directory mu4e-avatars-test--cache-dir t))))
+
 (defun mu4e-avatars-test--reset ()
   "Reset caches before each test."
   (clrhash mu4e-avatars--cache)
-  (clrhash mu4e-avatars--github-message->user))
+  (clrhash mu4e-avatars--github-message->user)
+  (setq mu4e-avatars--prefetch-queue nil
+        mu4e-avatars--prefetch-active 0)
+  (clrhash mu4e-avatars--prefetch-queued)
+  (when (file-directory-p mu4e-avatars-cache-dir)
+    (dolist (file (directory-files mu4e-avatars-cache-dir t
+                                   "\\`[0-9a-f]+\\.[a-z]+\\'"))
+      (ignore-errors (delete-file file)))))
 
 (defun mu4e-avatars-test--image-p (object)
   "Non-nil when OBJECT is an Emacs image."
@@ -165,6 +183,61 @@
                (lambda (&rest _) (setq fetched t))))
       (should-not (mu4e-avatars-resolve identity))
       (should-not fetched))))
+
+(ert-deftest mu4e-avatars-test-negative-cache-persists ()
+  (mu4e-avatars-test--reset)
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (identity (mu4e-avatars-test--identity "gone@example.com"))
+         (key (mu4e-avatars-identity-key identity))
+         (fetched nil))
+    (unwind-protect
+        (progn
+          ;; Record a negative result, then simulate a restart.
+          (mu4e-avatars--finish key nil 'missing)
+          (clrhash mu4e-avatars--cache)
+          (should (file-exists-p (mu4e-avatars--negative-file key)))
+          (cl-letf (((symbol-function 'mu4e-avatars-fetch)
+                     (lambda (&rest _) (setq fetched t))))
+            (should-not (mu4e-avatars-resolve identity))
+            (should-not fetched)
+            (should (eq (mu4e-avatars--cache-entry-state
+                         (mu4e-avatars-test--entry key))
+                        'missing))))
+      (delete-directory dir t))))
+
+(ert-deftest mu4e-avatars-test-negative-cache-expires ()
+  (mu4e-avatars-test--reset)
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (identity (mu4e-avatars-test--identity "retry@example.com"))
+         (key (mu4e-avatars-identity-key identity))
+         (fetched nil))
+    (unwind-protect
+        (progn
+          (mu4e-avatars--write-negative key (- (float-time) 10))
+          (cl-letf (((symbol-function 'mu4e-avatars-fetch)
+                     (lambda (&rest _) (setq fetched t))))
+            (mu4e-avatars-resolve identity)
+            (should fetched)))
+      (delete-directory dir t))))
+
+(ert-deftest mu4e-avatars-test-ready-deletes-negative-marker ()
+  (skip-unless (image-type-available-p 'png))
+  (mu4e-avatars-test--reset)
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (identity (mu4e-avatars-test--identity "back@example.com"))
+         (key (mu4e-avatars-identity-key identity))
+         (image-file (mu4e-avatars--cache-file key)))
+    (unwind-protect
+        (progn
+          (mu4e-avatars-test--write-image image-file mu4e-avatars-test--png)
+          (mu4e-avatars--write-negative key (+ (float-time) 3600))
+          (should (mu4e-avatars-test--image-p
+                   (mu4e-avatars-resolve identity)))
+          (should-not (file-exists-p (mu4e-avatars--negative-file key))))
+      (delete-directory dir t))))
 
 ;;; Providers
 
@@ -309,6 +382,60 @@
                          (mu4e-avatars--cache-entry-image entry)))))))
       (delete-directory dir t)
       (delete-file file))))
+
+;;; Prefetching
+
+(ert-deftest mu4e-avatars-test-prefetch-concurrency ()
+  (mu4e-avatars-test--reset)
+  (let* ((mu4e-avatars-prefetch-concurrency 2)
+         (started nil)
+         (callbacks nil)
+         (identities
+          (cl-loop for i below 5
+                   collect (mu4e-avatars-test--identity
+                            (format "u%d@example.com" i)))))
+    (cl-letf (((symbol-function 'mu4e-avatars-resolve)
+               (lambda (identity callback)
+                 (push identity started)
+                 (push callback callbacks)
+                 nil)))
+      (mu4e-avatars-prefetch identities)
+      (should (= (length started) 2))
+      (should (= mu4e-avatars--prefetch-active 2))
+      ;; Completing one starts exactly one more.
+      (funcall (pop callbacks) nil)
+      (should (= (length started) 3))
+      (while callbacks
+        (funcall (pop callbacks) nil))
+      (should (= (length started) 5))
+      (should (= mu4e-avatars--prefetch-active 0)))))
+
+(ert-deftest mu4e-avatars-test-prefetch-skips-ready ()
+  (mu4e-avatars-test--reset)
+  (let* ((identity (mu4e-avatars-test--identity "ready@example.com"))
+         (key (mu4e-avatars-identity-key identity))
+         (mu4e-avatars-prefetch-concurrency 2))
+    (puthash key (mu4e-avatars--cache-entry-create
+                  :state 'ready :image 'fake)
+             mu4e-avatars--cache)
+    (cl-letf (((symbol-function 'mu4e-avatars-resolve)
+               (lambda (&rest _) (error "must not resolve"))))
+      (mu4e-avatars-prefetch (list identity))
+      (should (= mu4e-avatars--prefetch-active 0)))))
+
+(ert-deftest mu4e-avatars-test-prefetch-calls-callback ()
+  (mu4e-avatars-test--reset)
+  (let* ((identity (mu4e-avatars-test--identity "cb@example.com"))
+         (mu4e-avatars-prefetch-concurrency 1)
+         (seen nil))
+    (cl-letf (((symbol-function 'mu4e-avatars-resolve)
+               (lambda (identity callback)
+                 (funcall callback 'image)
+                 nil)))
+      (mu4e-avatars-prefetch
+       (list identity)
+       (lambda (id image) (setq seen (list id image))))
+      (should (equal seen (list identity 'image))))))
 
 ;;; Fetchers
 
@@ -549,6 +676,109 @@
                       (should (mu4e-avatars-test--image-p image))
                       (should (eq (plist-get (cdr image) :type) 'png)))))
               (kill-buffer headers))))
+      (delete-directory dir t))))
+
+;;; mu4e integration: actor scanning and prefetch
+
+(ert-deftest mu4e-avatars-test-apply-actor-scan ()
+  (mu4e-avatars-test--reset)
+  (let* ((path "/mail/cur/1:2,S")
+         (id "id-1")
+         (info (let ((table (make-hash-table :test #'equal)))
+                 (puthash path (list path id "Nik") table)
+                 table))
+         (buffer (generate-new-buffer " *actor-scan*"))
+         (prefetched nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (insert path ":X-GitHub-Sender: zzkt\n"))
+          (cl-letf (((symbol-function 'mu4e-avatars-prefetch)
+                     (lambda (identities _callback)
+                       (setq prefetched identities)))
+                    ((symbol-function 'mu4e-avatars--update-headers-rows)
+                     (lambda (_identity) nil)))
+            (mu4e-avatars--apply-actor-scan buffer info)
+            (should (equal (gethash id mu4e-avatars--github-message->user)
+                           "zzkt"))
+            (should (= (length prefetched) 1))
+            (should (equal (mu4e-avatars-identity-github (car prefetched))
+                           "zzkt"))))
+      (kill-buffer buffer))))
+
+(ert-deftest mu4e-avatars-test-headers-scan-collects-senders ()
+  (mu4e-avatars-test--reset)
+  (let ((mu4e-avatars-headers-mode t)
+        (prefetched nil)
+        (scanned nil))
+    (cl-letf (((symbol-function 'mu4e-message-field)
+               (lambda (msg field) (plist-get msg field)))
+              ((symbol-function 'mu4e-contact-name)
+               (lambda (contact) (plist-get contact :name)))
+              ((symbol-function 'mu4e-contact-email)
+               (lambda (contact) (plist-get contact :email)))
+              ((symbol-function 'mu4e-avatars-prefetch)
+               (lambda (identities _callback)
+                 (setq prefetched identities)))
+              ((symbol-function 'mu4e-avatars--start-actor-scan)
+               (lambda (rows) (setq scanned rows))))
+      (with-temp-buffer
+        (setq major-mode 'mu4e-headers-mode)
+        (insert
+         (propertize
+          "gh\n" 'msg (list :from '((:name "Nik" :email "notifications@github.com"))
+                            :message-id "gh-1" :path "/mail/gh"))
+         (propertize
+          "plain\n" 'msg (list :from '((:name "Alice" :email "alice@example.com"))
+                               :message-id "plain-1" :path "/mail/plain")))
+        (goto-char (point-min))
+        (mu4e-avatars--headers-scan-actors)
+        (should (= (length scanned) 1))
+        (should (= (length prefetched) 1))
+        (should (equal (mu4e-avatars-identity-email (car prefetched))
+                       "alice@example.com"))))))
+
+(ert-deftest mu4e-avatars-test-updates-all-rows-of-same-actor ()
+  (skip-unless (image-type-available-p 'png))
+  (mu4e-avatars-test--reset)
+  (let* ((dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (mu4e-avatars-headers-size 16)
+         (identity (mu4e-avatars-test--identity
+                    "notifications@github.com" "Nik" "zzkt"))
+         (file (mu4e-avatars--cache-file
+                (mu4e-avatars-identity-key identity)))
+         (headers (get-buffer-create "*mu4e-headers*")))
+    (unwind-protect
+        (progn
+          (mu4e-avatars-test--write-image file mu4e-avatars-test--png)
+          (puthash "gh-a" "zzkt" mu4e-avatars--github-message->user)
+          (puthash "gh-b" "zzkt" mu4e-avatars--github-message->user)
+          (with-current-buffer headers
+            (erase-buffer)
+            (dolist (id '("gh-a" "gh-b"))
+              (insert
+               (propertize
+                (concat "From " mu4e-avatars--placeholder " Nik\n")
+                'msg (list :message-id id
+                           :from '((:name "Nik"
+                                    :email "notifications@github.com"))))))
+            (cl-letf (((symbol-function 'mu4e-message-field)
+                       (lambda (msg field) (plist-get msg field)))
+                      ((symbol-function 'mu4e-contact-email)
+                       (lambda (contact) (plist-get contact :email)))
+                      ((symbol-function 'mu4e-contact-name)
+                       (lambda (contact) (plist-get contact :name))))
+              (mu4e-avatars--update-headers-rows identity))
+            (goto-char (point-min))
+            (let ((images 0))
+              (while (search-forward mu4e-avatars--placeholder nil t)
+                (let ((image (get-text-property (1- (point)) 'display)))
+                  (when (eq (plist-get (cdr image) :type) 'png)
+                    (setq images (1+ images)))))
+              (should (= images 2)))))
+      (when (buffer-live-p headers)
+        (kill-buffer headers))
       (delete-directory dir t))))
 
 (provide 'mu4e-avatars-tests)
