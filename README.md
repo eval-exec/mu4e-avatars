@@ -192,6 +192,11 @@ initials, the same fallback chain used by Thunderbird's avatar add-ons.
 A Rust/WebAssembly accelerator would not help: the expensive part is the
 network round-trip, not hashing or image decoding.
 
+Emacs still has no asynchronous DNS: `url-retrieve` resolves hostnames with
+a blocking `getaddrinfo` on the main thread.  That is why the default fetcher
+shells out to curl — the same architecture used by `plz.el`, the GNU ELPA
+HTTP library.
+
 ## Limitations
 
 - Images only appear in graphical frames; terminal frames show no avatar.

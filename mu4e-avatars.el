@@ -433,6 +433,7 @@ nil on failure."
         (make-process
          :name "mu4e-avatars-fetch"
          :buffer buffer
+         :noquery t
          :command (list "curl" "--fail" "--silent" "--show-error"
                         "--location" "--max-time" "20" "--connect-timeout" "10"
                         "--user-agent" mu4e-avatars-user-agent
@@ -449,6 +450,12 @@ nil on failure."
                    (progn
                      (rename-file temp destination t)
                      (setq file destination))
+                 (mu4e-avatars--message
+                  "curl failed for %s (status %s): %s"
+                  url (process-exit-status process)
+                  (if (buffer-live-p buffer)
+                      (string-trim (with-current-buffer buffer (buffer-string)))
+                    ""))
                  (ignore-errors (delete-file temp)))
                (when (buffer-live-p buffer)
                  (kill-buffer buffer))
@@ -460,11 +467,9 @@ nil on failure."
        (funcall callback nil)))))
 
 (defun mu4e-avatars--use-curl-p ()
-  "Return non-nil when requests should use a curl child process."
-  (and (pcase mu4e-avatars-fetcher
-         ('curl t)
-         ('auto (and (executable-find "curl") t))
-         (_ nil))
+  "Return non-nil when requests should use a curl child process.
+Falls back to `url-retrieve' when curl is not installed."
+  (and (memq mu4e-avatars-fetcher '(auto curl))
        (executable-find "curl")
        t))
 
