@@ -61,9 +61,14 @@ login of a GitHub notification (nil otherwise)."
 (defun mu4e-avatars-identity-key (identity)
   "Return the cache key for IDENTITY.
 GitHub notification actors are keyed by login, so different
-commenters on the same repository do not share an avatar."
+commenters on the same repository do not share an avatar.  App
+bots use a separate `github-bot:' namespace: their canonical
+avatars come from the API, so caches written by earlier versions
+from login-constructed URLs must not be reused."
   (if-let* ((user (mu4e-avatars-identity-github identity)))
-      (md5 (concat "github:" (downcase user)))
+      (md5 (concat (if (string-suffix-p "[bot]" user)
+                       "github-bot:" "github:")
+                   (downcase user)))
     (mu4e-avatars--key (mu4e-avatars-identity-email identity))))
 
 ;;; Customization
@@ -134,7 +139,7 @@ cached as avatars, so each bot is looked up at most once."
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.2"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.3"
   "User-Agent header sent with avatar requests."
   :type 'string)
 

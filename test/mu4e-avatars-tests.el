@@ -80,7 +80,11 @@
   (should (equal (mu4e-avatars-identity-key
                   (mu4e-avatars-test--identity
                    "notifications@github.com" "Nik" "zzkt"))
-                 (md5 "github:zzkt"))))
+                 (md5 "github:zzkt")))
+  (should (equal (mu4e-avatars-identity-key
+                  (mu4e-avatars-test--identity
+                   "notifications@github.com" "Bot" "coderabbitai[bot]"))
+                 (md5 "github-bot:coderabbitai[bot]"))))
 
 (ert-deftest mu4e-avatars-test-identity-accessors ()
   (let ((identity (mu4e-avatars-test--identity "a@b.com" "Alice" "alice")))
