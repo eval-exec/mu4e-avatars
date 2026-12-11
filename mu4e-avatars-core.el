@@ -139,7 +139,7 @@ cached as avatars, so each bot is looked up at most once."
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.3"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.4"
   "User-Agent header sent with avatar requests."
   :type 'string)
 
