@@ -4,7 +4,7 @@
 
 ;; Author: Eval Exec <execvy@gmail.com>
 ;; URL: https://github.com/eval-exec/mu4e-avatars
-;; Version: 0.4.1
+;; Version: 0.4.2
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: mail, convenience, images
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -55,6 +55,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'url)
+(require 'url-util)
 (require 'svg)
 
 (declare-function mu4e-message-field "mu4e-message" (msg field))
@@ -128,10 +129,12 @@ without external image libraries."
   :type 'string)
 
 (defcustom mu4e-avatars-github-url
-  "https://github.com/%s.png?size=%d"
+  "https://avatars.githubusercontent.com/%s?v=4&s=%d"
   "URL template for GitHub user avatars.
-The first %s is the username from the notification's
-`X-GitHub-Sender' header, the %d the requested size."
+The first %s is the URL-encoded login from the notification's
+`X-GitHub-Sender' header, the %d the requested size.  The avatars
+host is used instead of `github.com/<login>.png' because it also
+serves app bots whose login ends in `[bot]'."
   :type 'string)
 
 (defcustom mu4e-avatars-cache-dir
@@ -366,7 +369,7 @@ IDENTITY describes the sender; KEY is the cache entry."
          ;; Only GitHub notification mail carries :github in its identity.
          (if-let* ((user (plist-get identity :github)))
              (mu4e-avatars--fetch
-              (format mu4e-avatars-github-url user
+              (format mu4e-avatars-github-url (url-hexify-string user)
                       (mu4e-avatars--request-size))
               key
               (lambda (file)
@@ -624,7 +627,9 @@ GitHub puts the actor's login in the `X-GitHub-Sender' header."
                                (mail-fetch-field "x-github-sender"))))
                       (mu4e-avatars--message-header msg "X-GitHub-Sender")))
              (user (and raw (string-trim raw))))
-        (and user (string-match-p "\\`[A-Za-z0-9-]+\\'" user) user)))))
+        (and user
+             (string-match-p "\\`[A-Za-z0-9-]+\\(?:\\[bot\\]\\)?\\'" user)
+             user)))))
 
 (defun mu4e-avatars--identity-for-message (msg)
   "Return the avatar identity plist for MSG.
@@ -638,6 +643,42 @@ use their avatars after the message has been viewed once."
       (when-let* ((id (mu4e-message-field msg :message-id)))
         (puthash id github mu4e-avatars--github-message->user)))
     (list :email email :name name :github github)))
+
+(defun mu4e-avatars--update-headers-rows (identity)
+  "Refresh headers-list rows that share IDENTITY's avatar.
+Rows are rendered once per search; when a view resolves an avatar
+for a sender, update the existing rows in place instead of waiting
+for a new search."
+  (when-let* ((headers (get-buffer "*mu4e-headers*"))
+              (key (mu4e-avatars--identity-key identity)))
+    (with-current-buffer headers
+      (let ((inhibit-read-only t))
+        (save-excursion
+          (goto-char (point-min))
+        (while (not (eobp))
+          (let ((row-msg (get-text-property (point) 'msg)))
+            (when row-msg
+              (let* ((from (car (mu4e-message-field row-msg :from)))
+                     (email (and from (mu4e-contact-email from)))
+                     (name (and from (mu4e-contact-name from)))
+                     (github
+                      (and (mu4e-avatars--github-notification-email-p email)
+                           (gethash (mu4e-message-field row-msg :message-id)
+                                    mu4e-avatars--github-message->user))))
+                (when (equal key
+                             (mu4e-avatars--identity-key
+                              (list :email email :github github)))
+                  (let* ((bol (line-beginning-position))
+                         (eol (line-end-position))
+                         (pos (save-excursion
+                                (goto-char bol)
+                                (search-forward mu4e-avatars--placeholder
+                                                eol t)))
+                         (image (and pos (mu4e-avatars--headers-image
+                                          email name github))))
+                    (when (and pos image)
+                      (put-text-property (1- pos) pos 'display image)))))))
+          (forward-line 1)))))))
 
 (defun mu4e-avatars--insert-for-message (msg)
   "Insert a sender avatar for MSG into the From line of the view buffer."
@@ -674,9 +715,11 @@ use their avatars after the message has been viewed once."
                             (overlay-buffer overlay))
                    (with-current-buffer buffer
                      (overlay-put overlay 'display image)
-                     (force-window-update buffer))))))
+                     (force-window-update buffer))
+                   (mu4e-avatars--update-headers-rows identity)))))
         (when cached
-          (overlay-put overlay 'display cached))))))
+          (overlay-put overlay 'display cached))
+        (mu4e-avatars--update-headers-rows identity)))))
 
 (defun mu4e-avatars--view-hook ()
   "Add the sender avatar to the current mu4e view buffer."

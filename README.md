@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.4.1-blue)
+![version](https://img.shields.io/badge/version-0.4.2-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -17,7 +17,7 @@ first one that yields an image:
 | Provider   | Source                                        | Network | Notes |
 |------------|-----------------------------------------------|---------|-------|
 | `local`    | `mu4e-avatars-local-avatars`                  | no      | Exact address or regexp → image file |
-| `github`   | `github.com/<user>.png`                       | yes     | The **actor** of a GitHub notification, from `X-GitHub-Sender` (instead of every mail showing the GitHub logo) |
+| `github`   | `avatars.githubusercontent.com/<login>`       | yes     | The **actor** of a GitHub notification, from `X-GitHub-Sender` (instead of every mail showing the GitHub logo); app bots such as `cubic-dev-ai[bot]` included |
 | `gravatar` | `gravatar.com/avatar/<md5(email)>?d=404`      | yes     | Only for people who registered at gravatar.com |
 | `favicon`  | `www.google.com/s2/favicons?domain=<domain>`  | yes     | Gives companies/newsletters a real logo; sending subdomains (`send.example.com`) fall back to the parent domain |
 | `initials` | generated locally (coloured SVG monogram)     | no      | Always succeeds; used as the instant placeholder |
@@ -57,9 +57,10 @@ Every GitHub notification is sent from `notifications@github.com`, so a
 From-based lookup would show the same GitHub logo for every commenter.  GitHub
 adds the actor's login in the **`X-GitHub-Sender`** header (documented in
 GitHub's "Email notification headers" reference), so the `github` provider
-fetches `https://github.com/<actor>.png` and keys the cache by username.
-Different commenters therefore get their own avatars; the GitHub logo is only
-a fallback if that lookup fails.
+fetches `https://avatars.githubusercontent.com/<login>` and keys the cache by
+username.  App bots — whose login ends in `[bot]` — are included, since the
+`avatars` host serves them while `github.com/<login>.png` returns 404.  The
+GitHub logo is only a fallback if that lookup fails.
 
 The headers list cannot do this cheaply: it would have to open and parse the
 headers of every notification row synchronously.  It therefore ignores the
@@ -67,7 +68,8 @@ email-keyed cache for GitHub notifications (which would only ever be the
 generic GitHub favicon) and shows initials from the commenter's display name
 (e.g. `NG`).  Once a notification has been viewed, its actor is remembered by
 message-id, so subsequent redraws of the list use that actor's real avatar for
-the row.
+the row.  Rows are also refreshed in place as soon as a view resolves an
+avatar; no manual `g` is needed.
 
 ## Requirements
 
