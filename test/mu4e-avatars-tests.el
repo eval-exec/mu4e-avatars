@@ -110,7 +110,9 @@
   (mu4e-avatars-test--reset)
   (let* ((email "cached@example.com")
          (key (mu4e-avatars--key email))
-         (image (create-image mu4e-avatars-test--svg 'svg t)))
+         ;; A plain marker is enough: `mu4e-avatars-get' returns the cached
+         ;; object unchanged, and this keeps the test independent of SVG.
+         (image 'fake-image))
     (puthash key (list :state 'ready :image image) mu4e-avatars--cache)
     (should (eq (mu4e-avatars-get email) image))))
 
