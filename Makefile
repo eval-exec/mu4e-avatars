@@ -5,7 +5,8 @@ EMACS ?= emacs
 all: compile test
 
 compile:
-	$(EMACS) -Q --batch -L . -f batch-byte-compile mu4e-avatars.el
+	$(EMACS) -Q --batch -L . -f batch-byte-compile \
+		mu4e-avatars-core.el mu4e-avatars-mu4e.el mu4e-avatars.el
 
 test:
 	$(EMACS) -Q --batch -L . -L test \

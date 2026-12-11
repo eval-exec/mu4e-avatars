@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.4.2-blue)
+![version](https://img.shields.io/badge/version-0.5.0-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -70,6 +70,44 @@ generic GitHub favicon) and shows initials from the commenter's display name
 message-id, so subsequent redraws of the list use that actor's real avatar for
 the row.  Rows are also refreshed in place as soon as a view resolves an
 avatar; no manual `g` is needed.
+
+## Architecture
+
+Three files with explicit layer boundaries:
+
+- `mu4e-avatars-core.el` — the `mu4e-avatars-identity` struct, the cache
+  state machine, the provider protocol and registry, fetchers, and
+  `mu4e-avatars-resolve`. No mu4e dependency; usable from other mail clients.
+- `mu4e-avatars-mu4e.el` — view and headers adapters. The only code that
+  knows about mu4e messages, `X-GitHub-Sender`, and the message-id index.
+- `mu4e-avatars.el` — facade (`require` both, `provide` the package).
+
+Extension points:
+
+- **Providers.** A provider is a function called as `(IDENTITY DONE)`; it must
+  call `DONE` exactly once with an image or nil. Register one with:
+
+  ```elisp
+  (mu4e-avatars-register-provider 'contacts
+    (lambda (identity done)
+      (funcall done (my-contact-photo (mu4e-avatars-identity-email identity)))))
+  (setq mu4e-avatars-providers '(contacts github gravatar favicon initials))
+  ```
+
+  The chain runner isolates provider errors, skips unknown providers, and
+  protects against a provider calling `DONE` twice.
+- **Fetchers.** `mu4e-avatars-fetcher` may be a function `(URL KEY CALLBACK)`;
+  the two built-ins (`curl` child process, `url-retrieve`) implement the same
+  contract.
+
+Public API:
+
+- `(mu4e-avatars-resolve IDENTITY &optional CALLBACK)` — cache-aware,
+  asynchronous resolution; returns a cached image or schedules a lookup.
+- `(mu4e-avatars-get EMAIL &optional CALLBACK)` — convenience wrapper.
+- `(mu4e-avatars-identity-create EMAIL &optional NAME GITHUB)`.
+- `(mu4e-avatars-register-provider SYMBOL FUNCTION)`.
+- `mu4e-avatars-clear-cache`.
 
 ## Requirements
 
