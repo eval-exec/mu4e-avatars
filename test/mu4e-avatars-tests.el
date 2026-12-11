@@ -12,6 +12,7 @@
 
 (require 'base64)
 (require 'ert)
+(require 'image)
 (require 'mu4e-avatars)
 
 (defconst mu4e-avatars-test--svg

@@ -50,6 +50,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'image)
 (require 'seq)
 (require 'subr-x)
 (require 'url)
