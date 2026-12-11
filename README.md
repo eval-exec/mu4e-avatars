@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.3.0-blue)
+![version](https://img.shields.io/badge/version-0.4.0-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -17,6 +17,7 @@ first one that yields an image:
 | Provider   | Source                                        | Network | Notes |
 |------------|-----------------------------------------------|---------|-------|
 | `local`    | `mu4e-avatars-local-avatars`                  | no      | Exact address or regexp → image file |
+| `github`   | `github.com/<user>.png`                       | yes     | The **actor** of a GitHub notification, from `X-GitHub-Sender` (instead of every mail showing the GitHub logo) |
 | `gravatar` | `gravatar.com/avatar/<md5(email)>?d=404`      | yes     | Only for people who registered at gravatar.com |
 | `favicon`  | `www.google.com/s2/favicons?domain=<domain>`  | yes     | Gives companies/newsletters a real logo; sending subdomains (`send.example.com`) fall back to the parent domain |
 | `initials` | generated locally (coloured SVG monogram)     | no      | Always succeeds; used as the instant placeholder |
@@ -49,6 +50,21 @@ populate the cache for its sender.
 Both modes size the avatar to the current **line height** by default
 (`mu4e-avatars-size` / `mu4e-avatars-headers-size` set to `auto`), so rows do
 not become taller.
+
+### GitHub notifications
+
+Every GitHub notification is sent from `notifications@github.com`, so a
+From-based lookup would show the same GitHub logo for every commenter.  GitHub
+adds the actor's login in the **`X-GitHub-Sender`** header (documented in
+GitHub's "Email notification headers" reference), so the `github` provider
+fetches `https://github.com/<actor>.png` and keys the cache by username.
+Different commenters therefore get their own avatars; the GitHub logo is only
+a fallback if that lookup fails.
+
+The headers list cannot do this cheaply: it would have to open and parse the
+headers of every notification row synchronously.  There a GitHub notification
+shows initials from the commenter's display name (e.g. `NG`); the real actor
+avatar appears in the message view.
 
 ## Requirements
 
@@ -117,9 +133,9 @@ Everything is optional; the defaults work out of the box.
   ;; Keep DNS and HTTP outside the Emacs process (recommended).
   (setq mu4e-avatars-fetcher 'curl)
 
-  ;; Try Gravatar, then the domain's favicon, then initials.
+  ;; Try GitHub actor, Gravatar, the domain's favicon, then initials.
   ;; Drop the network providers to stay fully offline.
-  (setq mu4e-avatars-providers '(local gravatar favicon initials))
+  (setq mu4e-avatars-providers '(local github gravatar favicon initials))
 
   ;; Hand-picked images win over everything else.
   (setq mu4e-avatars-local-avatars
@@ -205,6 +221,11 @@ HTTP library.
 - The headers mode advises the internal `mu4e~headers-field-value`, so a
   future mu4e refactor could require an update.  The view integration uses
   the public `mu4e-view-rendered-hook`.
+- GitHub actor avatars (from `X-GitHub-Sender`) are resolved in the message
+  view only; the headers list shows display-name initials for those rows.
+- Resolution reads a bounded prefix of the message file to obtain
+  `X-GitHub-Sender`.  This is local I/O in the view hook (not network) — a few
+  kilobytes read; everything else is asynchronous.
 - The view integration assumes a header block at the top of the buffer, with
   a `From:` line, which is how mu4e renders messages.
 

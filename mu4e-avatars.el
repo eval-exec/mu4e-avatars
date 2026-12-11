@@ -4,7 +4,7 @@
 
 ;; Author: Eval Exec <execvy@gmail.com>
 ;; URL: https://github.com/eval-exec/mu4e-avatars
-;; Version: 0.3.0
+;; Version: 0.4.0
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: mail, convenience, images
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -51,6 +51,7 @@
 
 (require 'cl-lib)
 (require 'image)
+(require 'mail-utils)
 (require 'seq)
 (require 'subr-x)
 (require 'url)
@@ -80,18 +81,21 @@ taller."
 `auto' matches the line height, so header rows keep their height."
   :type '(choice integer (const :tag "Match line height" auto)))
 
-(defcustom mu4e-avatars-providers '(local gravatar favicon initials)
+(defcustom mu4e-avatars-providers '(local github gravatar favicon initials)
   "Ordered list of avatar providers.
 
 Each provider is tried in turn until one yields an image:
 
   `local'    an image from `mu4e-avatars-local-avatars' (no network)
+  `github'   the actor of a GitHub notification, by username from the
+             `X-GitHub-Sender' header (no-ops for other mail)
   `gravatar' gravatar.com, keyed by MD5 of the sender address
   `favicon'  the sender's domain, via `mu4e-avatars-favicon-url'
   `initials' a generated coloured monogram (no network)
 
 Remove the network providers to disable all external requests."
   :type '(repeat (choice (const local)
+                         (const github)
                          (const gravatar)
                          (const favicon)
                          (const initials))))
@@ -121,6 +125,13 @@ so the next provider can be tried."
 The first %s is the email domain, the %d the requested size.
 The default service returns PNG images, which Emacs can display
 without external image libraries."
+  :type 'string)
+
+(defcustom mu4e-avatars-github-url
+  "https://github.com/%s.png?size=%d"
+  "URL template for GitHub user avatars.
+The first %s is the username from the notification's
+`X-GitHub-Sender' header, the %d the requested size."
   :type 'string)
 
 (defcustom mu4e-avatars-cache-dir
@@ -179,6 +190,14 @@ Maps an address key to a plist with `:state' (`ready', `fetching' or
   "Return the cache key for EMAIL."
   (md5 (mu4e-avatars--normalize email)))
 
+(defun mu4e-avatars--identity-key (identity)
+  "Return the cache key for IDENTITY.
+GitHub notification actors are keyed by username, so different
+commenters on the same repository do not share an avatar."
+  (md5 (if-let* ((user (plist-get identity :github)))
+           (concat "github:" (downcase user))
+         (mu4e-avatars--normalize (or (plist-get identity :email) "")))))
+
 (defun mu4e-avatars--cache-file (key)
   "Return the cache file name for KEY."
   (expand-file-name (concat key ".png") mu4e-avatars-cache-dir))
@@ -233,15 +252,20 @@ with a non-72 DPI where integer sizes are treated as points."
   (when (and file (stringp file) (file-readable-p file))
     (let ((pixels (mu4e-avatars--pixel-size (or size mu4e-avatars-size))))
       (condition-case err
-          (let* ((base (create-image file nil nil :scale 1.0))
+          ;; Cache files are named .png, but servers sometimes serve JPEG
+          ;; (GitHub avatars do), so detect the type from the content.
+          (let* ((type (condition-case nil
+                           (image-type-from-file-header file)
+                         (error nil)))
+                 (base (create-image file type nil :scale 1.0))
                  ;; `image-size' needs a window system; fall back to the
                  ;; plain pixel dimensions in batch (tests, daemons).
                  (dims (condition-case nil (image-size base t) (error nil))))
             (if (and dims (> (max (car dims) (cdr dims)) 0))
                 (let* ((intrinsic (float (max (car dims) (cdr dims))))
                        (scale (/ pixels intrinsic)))
-                  (create-image file nil nil :scale scale :ascent 'center))
-              (create-image file nil nil
+                  (create-image file type nil :scale scale :ascent 'center))
+              (create-image file type nil
                             :width pixels :height pixels :ascent 'center)))
         (error
          (mu4e-avatars--message "cannot load %s: %S" file err)
@@ -306,8 +330,9 @@ SIZE overrides `mu4e-avatars-size'."
                      mu4e-avatars-local-avatars))))
     (and entry (mu4e-avatars--load-image (cdr entry) size))))
 
-(defun mu4e-avatars--try-favicons (email key domains next)
-  "Try favicons for DOMAINS in order, calling NEXT when all fail."
+(defun mu4e-avatars--try-favicons (identity key domains next)
+  "Try favicons for DOMAINS in order, calling NEXT when all fail.
+IDENTITY describes the sender; KEY is the cache entry."
   (if (null domains)
       (funcall next)
     (mu4e-avatars--fetch
@@ -317,35 +342,51 @@ SIZE overrides `mu4e-avatars-size'."
      (lambda (file)
        (if-let* ((image (mu4e-avatars--load-image file)))
            (mu4e-avatars--finish key image 'ready)
-         (mu4e-avatars--try-favicons email key (cdr domains) next))))))
+         (mu4e-avatars--try-favicons identity key (cdr domains) next))))))
 
-(defun mu4e-avatars--try-providers (email key providers)
-  "Try PROVIDERS in order to resolve an avatar for EMAIL under KEY."
+(defun mu4e-avatars--try-providers (identity key providers)
+  "Try PROVIDERS in order to resolve an avatar for IDENTITY under KEY."
   (if (null providers)
       (mu4e-avatars--finish key nil 'missing)
-    (pcase (car providers)
-      ('local
-       (if-let* ((image (mu4e-avatars--local-image email)))
-           (mu4e-avatars--finish key image 'ready)
-         (mu4e-avatars--try-providers email key (cdr providers))))
-      ('initials
-       (if-let* ((image (mu4e-avatars-initials email)))
-           (mu4e-avatars--finish key image 'ready)
-         (mu4e-avatars--try-providers email key (cdr providers))))
-      ('gravatar
-       (mu4e-avatars--fetch
-        (format mu4e-avatars-gravatar-url key (mu4e-avatars--request-size))
-        key
-        (lambda (file)
-          (if-let* ((image (mu4e-avatars--load-image file)))
-              (mu4e-avatars--finish key image 'ready)
-            (mu4e-avatars--try-providers email key (cdr providers))))))
-      ('favicon
-       (mu4e-avatars--try-favicons
-        email key (mu4e-avatars--favicon-domains email)
-        (lambda ()
-          (mu4e-avatars--try-providers email key (cdr providers)))))
-      (_ (mu4e-avatars--try-providers email key (cdr providers))))))
+    (let ((email (plist-get identity :email))
+          (name (plist-get identity :name)))
+      (pcase (car providers)
+        ('local
+         (if-let* ((image (mu4e-avatars--local-image email)))
+             (mu4e-avatars--finish key image 'ready)
+           (mu4e-avatars--try-providers identity key (cdr providers))))
+        ('github
+         ;; Only GitHub notification mail carries :github in its identity.
+         (if-let* ((user (plist-get identity :github)))
+             (mu4e-avatars--fetch
+              (format mu4e-avatars-github-url user
+                      (mu4e-avatars--request-size))
+              key
+              (lambda (file)
+                (if-let* ((image (mu4e-avatars--load-image file)))
+                    (mu4e-avatars--finish key image 'ready)
+                  (mu4e-avatars--try-providers
+                   identity key (cdr providers)))))
+           (mu4e-avatars--try-providers identity key (cdr providers))))
+        ('initials
+         (if-let* ((image (mu4e-avatars-initials email name)))
+             (mu4e-avatars--finish key image 'ready)
+           (mu4e-avatars--try-providers identity key (cdr providers))))
+        ('gravatar
+         (mu4e-avatars--fetch
+          (format mu4e-avatars-gravatar-url
+                  (mu4e-avatars--key email) (mu4e-avatars--request-size))
+          key
+          (lambda (file)
+            (if-let* ((image (mu4e-avatars--load-image file)))
+                (mu4e-avatars--finish key image 'ready)
+              (mu4e-avatars--try-providers identity key (cdr providers))))))
+        ('favicon
+         (mu4e-avatars--try-favicons
+          identity key (mu4e-avatars--favicon-domains email)
+          (lambda ()
+            (mu4e-avatars--try-providers identity key (cdr providers)))))
+        (_ (mu4e-avatars--try-providers identity key (cdr providers)))))))
 
 (defun mu4e-avatars--finish (key image state)
   "Store IMAGE for KEY with STATE and run pending callbacks."
@@ -363,12 +404,12 @@ SIZE overrides `mu4e-avatars-size'."
           (funcall callback image)
         (error (mu4e-avatars--message "callback failed: %S" err))))))
 
-(defun mu4e-avatars--refresh (email key callback)
-  "Start resolving EMAIL under KEY, calling CALLBACK when done."
+(defun mu4e-avatars--refresh (identity key callback)
+  "Start resolving IDENTITY under KEY, calling CALLBACK when done."
   (puthash key (list :state 'fetching
                      :callbacks (and callback (list callback)))
            mu4e-avatars--cache)
-  (mu4e-avatars--try-providers email key
+  (mu4e-avatars--try-providers identity key
                                (copy-sequence mu4e-avatars-providers)))
 
 ;;; Fetching
@@ -484,37 +525,43 @@ Uses curl when `mu4e-avatars-fetcher' selects it, else in-process
 
 ;;; Public API
 
+(defun mu4e-avatars--get (identity &optional callback)
+  "Return an avatar image for IDENTITY, or nil.
+IDENTITY is a plist with `:email', optional `:name' and `:github'."
+  (let ((email (plist-get identity :email)))
+    (when (and email (string-match-p "@" email))
+      (let* ((key (mu4e-avatars--identity-key identity))
+             (entry (gethash key mu4e-avatars--cache)))
+        (pcase (plist-get entry :state)
+          ('ready (plist-get entry :image))
+          ('fetching
+           (when callback
+             (plist-put entry :callbacks
+                        (append (plist-get entry :callbacks) (list callback)))
+             (puthash key entry mu4e-avatars--cache))
+           nil)
+          ('missing
+           (if (and (plist-get entry :expires)
+                    (< (float-time) (plist-get entry :expires)))
+               nil
+             (mu4e-avatars--refresh identity key callback)
+             nil))
+          (_
+           (if-let* ((image (mu4e-avatars--load-image
+                             (mu4e-avatars--cache-file key))))
+               (progn (puthash key (list :state 'ready :image image)
+                               mu4e-avatars--cache)
+                      image)
+             (mu4e-avatars--refresh identity key callback)
+             nil)))))))
+
 (defun mu4e-avatars-get (email &optional callback)
   "Return an avatar image for EMAIL, or nil.
 
 When no image is cached yet, resolution starts in the background and
 CALLBACK is called with the resulting image (or nil) when it finishes.
 CALLBACK may run in any buffer; guard it with `with-current-buffer'."
-  (when (and email (string-match-p "@" email))
-    (let* ((key (mu4e-avatars--key email))
-           (entry (gethash key mu4e-avatars--cache)))
-      (pcase (plist-get entry :state)
-        ('ready (plist-get entry :image))
-        ('fetching
-         (when callback
-           (plist-put entry :callbacks
-                      (append (plist-get entry :callbacks) (list callback)))
-           (puthash key entry mu4e-avatars--cache))
-         nil)
-        ('missing
-         (if (and (plist-get entry :expires)
-                  (< (float-time) (plist-get entry :expires)))
-             nil
-           (mu4e-avatars--refresh email key callback)
-           nil))
-        (_
-         (if-let* ((image (mu4e-avatars--load-image
-                           (mu4e-avatars--cache-file key))))
-             (progn (puthash key (list :state 'ready :image image)
-                             mu4e-avatars--cache)
-                    image)
-           (mu4e-avatars--refresh email key callback)
-           nil))))))
+  (mu4e-avatars--get (list :email email) callback))
 
 (defun mu4e-avatars-clear-cache ()
   "Forget all cached avatars."
@@ -542,11 +589,46 @@ Skips the `From:' label and any whitespace after it."
     (when (re-search-forward "^From:[ \t]*" nil t)
       (point))))
 
-(defun mu4e-avatars--insert-for-message (msg)
-  "Insert a sender avatar for MSG into the From line of the view buffer."
+(defun mu4e-avatars--message-header (msg header)
+  "Return HEADER from MSG, reading a bounded prefix of its file."
+  (when-let* ((path (mu4e-message-field msg :path)))
+    (when (file-readable-p path)
+      (with-temp-buffer
+        (insert-file-contents path nil 0 20000)
+        (goto-char (point-min))
+        (let ((end (or (search-forward "\n\n" nil t) (point-max))))
+          (narrow-to-region (point-min) end)
+          (goto-char (point-min))
+          (mail-fetch-field header))))))
+
+(defun mu4e-avatars--github-sender (msg)
+  "Return the GitHub username that triggered MSG, or nil.
+GitHub puts the actor's login in the `X-GitHub-Sender' header."
+  (let* ((from (car (mu4e-message-field msg :from)))
+         (email (and from (mu4e-contact-email from))))
+    (when (and email (string= (downcase email) "notifications@github.com"))
+      (let* ((raw (or (mu4e-avatars--message-header msg "X-GitHub-Sender")
+                      (and (boundp 'gnus-original-article-buffer)
+                           (buffer-live-p gnus-original-article-buffer)
+                           (with-current-buffer gnus-original-article-buffer
+                             (save-excursion
+                               (goto-char (point-min))
+                               (mail-fetch-field "x-github-sender"))))))
+             (user (and raw (string-trim raw))))
+        (and user (string-match-p "\\`[A-Za-z0-9-]+\\'" user) user)))))
+
+(defun mu4e-avatars--identity-for-message (msg)
+  "Return the avatar identity plist for MSG."
   (let* ((from (car (mu4e-message-field msg :from)))
          (email (and from (mu4e-contact-email from)))
          (name (and from (mu4e-contact-name from))))
+    (list :email email :name name :github (mu4e-avatars--github-sender msg))))
+
+(defun mu4e-avatars--insert-for-message (msg)
+  "Insert a sender avatar for MSG into the From line of the view buffer."
+  (let* ((identity (mu4e-avatars--identity-for-message msg))
+         (email (plist-get identity :email))
+         (name (plist-get identity :name)))
     (when (and email
                (display-graphic-p)
                (mu4e-avatars--from-value-start)
@@ -565,13 +647,13 @@ Skips the `From:' label and any whitespace after it."
         (overlay-put overlay 'help-echo
                      (if name (format "%s <%s>" name email) email))
         ;; Show initials immediately, then ask the cache/fetcher.  When the
-        ;; image is already cached `mu4e-avatars-get' returns it directly
-        ;; (the callback is only used for pending resolutions).
+        ;; image is already cached the getter returns it directly (the
+        ;; callback is only used for pending resolutions).
         (overlay-put overlay 'display
                      (or (mu4e-avatars-initials email name) ""))
         (setq cached
-              (mu4e-avatars-get
-               email
+              (mu4e-avatars--get
+               identity
                (lambda (image)
                  (when (and image (buffer-live-p buffer)
                             (overlay-buffer overlay))
@@ -590,15 +672,15 @@ Skips the `From:' label and any whitespace after it."
 
 ;;; Headers list
 
-(defun mu4e-avatars--headers-image (email)
-  "Return a headers-sized avatar for EMAIL, or nil.
+(defun mu4e-avatars--headers-image (email &optional name)
+  "Return a headers-sized avatar for EMAIL and optional NAME.
 Only local and cached images plus generated initials are used; the
 headers list never triggers network requests."
   (or (mu4e-avatars--local-image email mu4e-avatars-headers-size)
       (mu4e-avatars--load-image
        (mu4e-avatars--cache-file (mu4e-avatars--key email))
        mu4e-avatars-headers-size)
-      (mu4e-avatars-initials email nil mu4e-avatars-headers-size)))
+      (mu4e-avatars-initials email name mu4e-avatars-headers-size)))
 
 (defun mu4e-avatars--headers-from-value (orig msg field)
   "Prepend an avatar to the `:from' field value.
@@ -609,7 +691,8 @@ passed through unchanged."
         value
       (let* ((from (car (mu4e-message-field msg :from)))
              (email (and from (mu4e-contact-email from)))
-             (image (and email (mu4e-avatars--headers-image email))))
+             (name (and from (mu4e-contact-name from)))
+             (image (and email (mu4e-avatars--headers-image email name))))
         (if image
             (concat (propertize mu4e-avatars--placeholder 'display image)
                     " " value)

@@ -85,7 +85,7 @@ Older Emacsen in CI may lack `imagep'."
     (cl-letf (((symbol-function 'mu4e-avatars--fetch)
                (lambda (_url _key callback) (funcall callback nil))))
       (let* ((email "a@b.com") (key (mu4e-avatars--key email)))
-        (mu4e-avatars--refresh email key nil)
+        (mu4e-avatars--refresh (list :email email) key nil)
         (should (eq (plist-get (gethash key mu4e-avatars--cache) :state)
                     'missing))))))
 
@@ -96,7 +96,7 @@ Older Emacsen in CI may lack `imagep'."
     (cl-letf (((symbol-function 'mu4e-avatars--fetch)
                (lambda (_url _key callback) (funcall callback nil))))
       (let* ((email "a@b.com") (key (mu4e-avatars--key email)))
-        (mu4e-avatars--refresh email key nil)
+        (mu4e-avatars--refresh (list :email email) key nil)
         (let ((entry (gethash key mu4e-avatars--cache)))
           (should (eq (plist-get entry :state) 'ready))
           (should (mu4e-avatars-test--image-p (plist-get entry :image))))))))
@@ -119,7 +119,7 @@ Older Emacsen in CI may lack `imagep'."
                                   (if (string-match-p "send\\.example\\.com" url)
                                       nil
                                     file)))))
-              (mu4e-avatars--refresh email key nil)
+              (mu4e-avatars--refresh (list :email email) key nil)
               (let ((entry (gethash key mu4e-avatars--cache)))
                 (should (eq (plist-get entry :state) 'ready))
                 (should (mu4e-avatars-test--image-p
@@ -137,7 +137,7 @@ Older Emacsen in CI may lack `imagep'."
           (with-temp-file file (insert mu4e-avatars-test--svg))
           (let ((mu4e-avatars-local-avatars `((,email . ,file)))
                 (mu4e-avatars-providers '(local initials)))
-            (mu4e-avatars--refresh email key nil)
+            (mu4e-avatars--refresh (list :email email) key nil)
             (let ((entry (gethash key mu4e-avatars--cache)))
               (should (eq (plist-get entry :state) 'ready))
               (should (mu4e-avatars-test--image-p (plist-get entry :image))))))
@@ -298,7 +298,9 @@ Older Emacsen in CI may lack `imagep'."
                (lambda (_msg _field)
                  (list (list :name "Alice" :email "alice@example.com"))))
               ((symbol-function 'mu4e-contact-email)
-               (lambda (contact) (plist-get contact :email))))
+               (lambda (contact) (plist-get contact :email)))
+              ((symbol-function 'mu4e-contact-name)
+               (lambda (contact) (plist-get contact :name))))
       (let ((value (mu4e-avatars--headers-from-value
                     (lambda (_msg _field) "Alice") 'msg :from)))
         (should (string-prefix-p mu4e-avatars--placeholder value))
@@ -306,6 +308,64 @@ Older Emacsen in CI may lack `imagep'."
         (should (equal (mu4e-avatars--headers-from-value
                         (lambda (_msg _field) "subj") 'msg :subject)
                        "subj"))))))
+
+;;; GitHub notifications
+
+(ert-deftest mu4e-avatars-test-github-identity-key ()
+  (should (equal (mu4e-avatars--identity-key
+                  (list :email "notifications@github.com" :github "zzkt"))
+                 (md5 "github:zzkt")))
+  (should (equal (mu4e-avatars--identity-key (list :email "A@B.com"))
+                 (md5 "a@b.com"))))
+
+(ert-deftest mu4e-avatars-test-github-sender-from-file ()
+  (let ((file (make-temp-file "mu4e-github-mail" nil ".eml")))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "From: \"nik gaffney\" <notifications@github.com>\n"
+                    "X-Github-Sender: zzkt\n"
+                    "\nBody\n"))
+          (cl-letf (((symbol-function 'mu4e-message-field)
+                     (lambda (_msg field)
+                       (pcase field
+                         (:from (list (list :name "nik gaffney"
+                                            :email "notifications@github.com")))
+                         (:path file))))
+                    ((symbol-function 'mu4e-contact-name)
+                     (lambda (contact) (plist-get contact :name)))
+                    ((symbol-function 'mu4e-contact-email)
+                     (lambda (contact) (plist-get contact :email))))
+            (should (equal (mu4e-avatars--github-sender 'msg) "zzkt"))
+            (should (equal (mu4e-avatars--identity-for-message 'msg)
+                           (list :email "notifications@github.com"
+                                 :name "nik gaffney"
+                                 :github "zzkt")))))
+      (delete-file file))))
+
+(ert-deftest mu4e-avatars-test-github-provider ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let* ((file (make-temp-file "mu4e-avatar-gh" nil ".svg"))
+         (identity (list :email "notifications@github.com"
+                         :name "nik gaffney" :github "zzkt"))
+         (key (mu4e-avatars--identity-key identity))
+         (seen-url nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert mu4e-avatars-test--svg))
+          (let ((mu4e-avatars-providers '(github)))
+            (cl-letf (((symbol-function 'mu4e-avatars--fetch)
+                       (lambda (url _key callback)
+                         (setq seen-url url)
+                         (funcall callback file))))
+              (mu4e-avatars--refresh identity key nil)
+              (should (string-match-p "github\\.com/zzkt\\.png" seen-url))
+              (let ((entry (gethash key mu4e-avatars--cache)))
+                (should (eq (plist-get entry :state) 'ready))
+                (should (mu4e-avatars-test--image-p
+                         (plist-get entry :image)))))))
+      (delete-file file))))
 
 (provide 'mu4e-avatars-tests)
 ;;; mu4e-avatars-tests.el ends here
