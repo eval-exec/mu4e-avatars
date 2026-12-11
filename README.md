@@ -18,7 +18,7 @@ first one that yields an image:
 |------------|-----------------------------------------------|---------|-------|
 | `local`    | `mu4e-avatars-local-avatars`                  | no      | Exact address or regexp → image file |
 | `gravatar` | `gravatar.com/avatar/<md5(email)>?d=404`      | yes     | Only for people who registered at gravatar.com |
-| `favicon`  | `www.google.com/s2/favicons?domain=<domain>`  | yes     | Gives companies/newsletters a real logo |
+| `favicon`  | `www.google.com/s2/favicons?domain=<domain>`  | yes     | Gives companies/newsletters a real logo; sending subdomains (`send.example.com`) fall back to the parent domain |
 | `initials` | generated locally (coloured SVG monogram)     | no      | Always succeeds; used as the instant placeholder |
 
 The chain is asynchronous and non-blocking:
@@ -161,7 +161,12 @@ initials, the same fallback chain used by Thunderbird's avatar add-ons.
 - The synchronous work per message is: read the `From` field, MD5 the
   address, and hash-table/cache-file lookups.  That is microseconds.
 - Network lookups are asynchronous; a cold lookup costs one DNS/TLS request
-  per provider in the chain.  With a warm cache there are zero requests.
+  per provider in the chain (plus one per extra favicon candidate domain).
+  With a warm cache there are zero requests.
+- Remote images are requested at no less than 64 px and downscaled to the
+  line height, so favicons stay sharp.
+- 4xx responses are rejected by inspecting the HTTP status line, because some
+  Emacs builds do not surface them through `url-retrieve`.
 - Generated initials are SVG images produced by Emacs itself, so the
   placeholder appears instantly.
 - Requested images are twice the display size for sharpness on HiDPI

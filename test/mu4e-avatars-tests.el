@@ -62,6 +62,21 @@ Older Emacsen in CI may lack `imagep'."
   (mu4e-avatars-test--reset)
   (should (mu4e-avatars-test--image-p (mu4e-avatars-initials "x@example.com" "Eval Exec"))))
 
+(ert-deftest mu4e-avatars-test-http-status ()
+  (with-temp-buffer
+    (insert "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n")
+    (should (= (mu4e-avatars--http-status) 200)))
+  (with-temp-buffer
+    (insert "HTTP/2 404 Not Found\r\n\r\n")
+    (should (= (mu4e-avatars--http-status) 404))))
+
+(ert-deftest mu4e-avatars-test-favicon-domains ()
+  (should (equal (mu4e-avatars--favicon-domains "x@send.example.com")
+                 '("send.example.com" "example.com")))
+  (should (equal (mu4e-avatars--favicon-domains "x@github.com")
+                 '("github.com")))
+  (should-not (mu4e-avatars--favicon-domains "no-domain")))
+
 ;;; Provider chain
 
 (ert-deftest mu4e-avatars-test-chain-falls-through-to-missing ()
@@ -85,6 +100,31 @@ Older Emacsen in CI may lack `imagep'."
         (let ((entry (gethash key mu4e-avatars--cache)))
           (should (eq (plist-get entry :state) 'ready))
           (should (mu4e-avatars-test--image-p (plist-get entry :image))))))))
+
+(ert-deftest mu4e-avatars-test-favicon-falls-back-to-parent-domain ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let* ((file (make-temp-file "mu4e-avatar-parent" nil ".svg"))
+         (email "x@send.example.com")
+         (key (mu4e-avatars--key email)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert mu4e-avatars-test--svg))
+          (let ((mu4e-avatars-providers '(favicon)))
+            (cl-letf (((symbol-function 'mu4e-avatars--fetch)
+                       (lambda (url _key callback)
+                         ;; The sending subdomain has no favicon; the parent
+                         ;; domain does.
+                         (funcall callback
+                                  (if (string-match-p "send\\.example\\.com" url)
+                                      nil
+                                    file)))))
+              (mu4e-avatars--refresh email key nil)
+              (let ((entry (gethash key mu4e-avatars--cache)))
+                (should (eq (plist-get entry :state) 'ready))
+                (should (mu4e-avatars-test--image-p
+                         (plist-get entry :image)))))))
+      (delete-file file))))
 
 (ert-deftest mu4e-avatars-test-local-provider ()
   (skip-unless (image-type-available-p 'svg))

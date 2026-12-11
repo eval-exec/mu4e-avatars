@@ -176,10 +176,29 @@ Maps an address key to a plist with `:state' (`ready', `fetching' or
   (let ((domain (cadr (split-string (mu4e-avatars--normalize email) "@"))))
     (and domain (not (string-empty-p domain)) domain)))
 
+(defun mu4e-avatars--favicon-domains (email)
+  "Return favicon candidate domains for EMAIL, most specific first.
+Sending subdomains such as `send.example.com' usually have no
+favicon of their own, so parent domains are included (at most
+three candidates)."
+  (when-let* ((domain (mu4e-avatars--domain email)))
+    (let (domains)
+      (let ((parts (split-string domain "\\.")))
+        (while (and parts (>= (length parts) 2))
+          (push (string-join parts ".") domains)
+          (setq parts (cdr parts))))
+      (seq-take (nreverse domains) 3))))
+
 (defun mu4e-avatars--message (format-string &rest args)
   "Log a message when `mu4e-avatars-verbose' is set."
   (when mu4e-avatars-verbose
     (apply #'message (concat "mu4e-avatars: " format-string) args)))
+
+(defun mu4e-avatars--request-size ()
+  "Return the remote image size to request.
+Requesting at least 64 px gets sharper source images; Emacs then
+scales them down to the line height."
+  (max 64 (* 2 (mu4e-avatars--pixel-size mu4e-avatars-size))))
 
 (defun mu4e-avatars--pixel-size (size)
   "Resolve SIZE to a pixel count.
@@ -275,6 +294,19 @@ SIZE overrides `mu4e-avatars-size'."
                      mu4e-avatars-local-avatars))))
     (and entry (mu4e-avatars--load-image (cdr entry) size))))
 
+(defun mu4e-avatars--try-favicons (email key domains next)
+  "Try favicons for DOMAINS in order, calling NEXT when all fail."
+  (if (null domains)
+      (funcall next)
+    (mu4e-avatars--fetch
+     (format mu4e-avatars-favicon-url (car domains)
+             (mu4e-avatars--request-size))
+     key
+     (lambda (file)
+       (if-let* ((image (mu4e-avatars--load-image file)))
+           (mu4e-avatars--finish key image 'ready)
+         (mu4e-avatars--try-favicons email key (cdr domains) next))))))
+
 (defun mu4e-avatars--try-providers (email key providers)
   "Try PROVIDERS in order to resolve an avatar for EMAIL under KEY."
   (if (null providers)
@@ -290,24 +322,17 @@ SIZE overrides `mu4e-avatars-size'."
          (mu4e-avatars--try-providers email key (cdr providers))))
       ('gravatar
        (mu4e-avatars--fetch
-        (format mu4e-avatars-gravatar-url key
-                (* 2 (mu4e-avatars--pixel-size mu4e-avatars-size)))
+        (format mu4e-avatars-gravatar-url key (mu4e-avatars--request-size))
         key
         (lambda (file)
           (if-let* ((image (mu4e-avatars--load-image file)))
               (mu4e-avatars--finish key image 'ready)
             (mu4e-avatars--try-providers email key (cdr providers))))))
       ('favicon
-       (if-let* ((domain (mu4e-avatars--domain email)))
-           (mu4e-avatars--fetch
-            (format mu4e-avatars-favicon-url domain
-                    (* 2 (mu4e-avatars--pixel-size mu4e-avatars-size)))
-            key
-            (lambda (file)
-              (if-let* ((image (mu4e-avatars--load-image file)))
-                  (mu4e-avatars--finish key image 'ready)
-                (mu4e-avatars--try-providers email key (cdr providers)))))
-         (mu4e-avatars--try-providers email key (cdr providers))))
+       (mu4e-avatars--try-favicons
+        email key (mu4e-avatars--favicon-domains email)
+        (lambda ()
+          (mu4e-avatars--try-providers email key (cdr providers)))))
       (_ (mu4e-avatars--try-providers email key (cdr providers))))))
 
 (defun mu4e-avatars--finish (key image state)
@@ -336,6 +361,15 @@ SIZE overrides `mu4e-avatars-size'."
 
 ;;; Fetching
 
+(defun mu4e-avatars--http-status ()
+  "Return the HTTP status code of the current URL response buffer.
+Some Emacs builds do not report 4xx/5xx via the `url-retrieve'
+status, so the response line is inspected directly."
+  (save-excursion
+    (goto-char (point-min))
+    (when (looking-at "HTTP/[0-9.]+ +\\([0-9]+\\)")
+      (string-to-number (match-string 1)))))
+
 (defun mu4e-avatars--store-response (file)
   "Store the current URL response body in FILE.
 Return FILE when data was written, nil otherwise."
@@ -360,8 +394,10 @@ Call CALLBACK with the file name on success, nil on failure."
         (url-retrieve
          url
          (lambda (status)
-           (let ((file nil))
-             (unless (plist-get status :error)
+           (let ((file nil)
+                 (code (mu4e-avatars--http-status)))
+             (unless (or (plist-get status :error)
+                         (and code (>= code 400)))
                (setq file (mu4e-avatars--store-response destination)))
              (when (buffer-live-p (current-buffer))
                (kill-buffer (current-buffer)))
