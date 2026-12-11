@@ -479,6 +479,71 @@
        (lambda (id image) (setq seen (list id image))))
       (should (equal seen (list identity 'image))))))
 
+(ert-deftest mu4e-avatars-test-github-bot-provider-uses-api ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let* ((file (make-temp-file "mu4e-avatar-bot" nil ".svg"))
+         (dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (identity (mu4e-avatars-test--identity
+                    "notifications@github.com" "coderabbitai[bot]"
+                    "coderabbitai[bot]"))
+         (key (mu4e-avatars-identity-key identity))
+         (api-url nil)
+         (image-url nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert mu4e-avatars-test--svg))
+          (let ((mu4e-avatars-providers '(github)))
+            (cl-letf (((symbol-function 'mu4e-avatars--fetch-json)
+                       (lambda (url callback)
+                         (setq api-url url)
+                         (funcall callback
+                                  '((avatar_url
+                                     . "https://avatars.githubusercontent.com/in/347564?v=4")))))
+                      ((symbol-function 'mu4e-avatars-fetch)
+                       (lambda (url _key callback)
+                         (setq image-url url)
+                         (funcall callback file))))
+              (mu4e-avatars-resolve identity)
+              (should (string-match-p
+                       "api\\.github\\.com/users/coderabbitai%5Bbot%5D"
+                       api-url))
+              (should (equal image-url
+                             "https://avatars.githubusercontent.com/in/347564?v=4"))
+              (should (eq (mu4e-avatars--cache-entry-state
+                           (mu4e-avatars-test--entry key))
+                          'ready)))))
+      (delete-directory dir t)
+      (delete-file file))))
+
+(ert-deftest mu4e-avatars-test-github-human-does-not-use-api ()
+  (skip-unless (image-type-available-p 'svg))
+  (mu4e-avatars-test--reset)
+  (let* ((file (make-temp-file "mu4e-avatar-human" nil ".svg"))
+         (dir (make-temp-file "mu4e-avatars-cache-" t))
+         (mu4e-avatars-cache-dir (file-name-as-directory dir))
+         (identity (mu4e-avatars-test--identity
+                    "notifications@github.com" "Nik" "zzkt"))
+         (api-called nil)
+         (image-url nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert mu4e-avatars-test--svg))
+          (let ((mu4e-avatars-providers '(github)))
+            (cl-letf (((symbol-function 'mu4e-avatars--fetch-json)
+                       (lambda (&rest _) (setq api-called t)))
+                      ((symbol-function 'mu4e-avatars-fetch)
+                       (lambda (url _key callback)
+                         (setq image-url url)
+                         (funcall callback file))))
+              (mu4e-avatars-resolve identity)
+              (should-not api-called)
+              (should (string-match-p
+                       "avatars\\.githubusercontent\\.com/zzkt" image-url)))))
+      (delete-directory dir t)
+      (delete-file file))))
+
 ;;; Fetchers
 
 (ert-deftest mu4e-avatars-test-curl-fetcher ()

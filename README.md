@@ -6,7 +6,7 @@ headers list.
 
 [![CI](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml/badge.svg)](https://github.com/eval-exec/mu4e-avatars/actions/workflows/ci.yml)
 
-![version](https://img.shields.io/badge/version-0.6.1-blue)
+![version](https://img.shields.io/badge/version-0.6.2-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blueviolet)
 
 ## How it works
@@ -66,9 +66,13 @@ From-based lookup would show the same GitHub logo for every commenter.  GitHub
 adds the actor's login in the **`X-GitHub-Sender`** header (documented in
 GitHub's "Email notification headers" reference), so the `github` provider
 fetches `https://avatars.githubusercontent.com/<login>` and keys the cache by
-username.  App bots — whose login ends in `[bot]` — are included, since the
-`avatars` host serves them while `github.com/<login>.png` returns 404.  The
-GitHub logo is only a fallback if that lookup fails.
+username.  **App bots** (logins ending in `[bot]`) need one extra step: their
+login-constructed avatar URL can point at the wrong image, so the provider
+first calls `GET https://api.github.com/users/<logincode>` and uses the
+canonical `avatar_url` (an `avatars.githubusercontent.com/in/<id>` URL), with
+the direct URL as fallback.  Unauthenticated API requests are limited to
+60/hour, but the resulting avatar is cached, so each bot is looked up at most
+once.  The GitHub logo is only a fallback if the lookup fails.
 
 The headers list learns actors without blocking: one batch child process
 (`grep`) reads `X-GitHub-Sender` for every visible GitHub row and maps each

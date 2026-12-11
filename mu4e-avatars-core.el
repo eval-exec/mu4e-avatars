@@ -110,7 +110,17 @@ The first %s is the email domain, the %d the requested size."
   "URL template for GitHub avatars.
 The first %s is the URL-encoded login, the %d the requested
 size.  The avatars host also serves app bots whose login ends in
-`[bot]'."
+`[bot]', but for those the API's canonical `avatar_url' is
+preferred (see `mu4e-avatars-github-api-url')."
+  :type 'string)
+
+(defcustom mu4e-avatars-github-api-url
+  "https://api.github.com/users/%s"
+  "URL template for the GitHub user API.
+The %s is the URL-encoded login.  Used to obtain the canonical
+`avatar_url' for app bots, whose login-based avatar URL may differ.
+Unauthenticated requests are limited to 60 per hour; results are
+cached as avatars, so each bot is looked up at most once."
   :type 'string)
 
 (defcustom mu4e-avatars-cache-dir
@@ -124,7 +134,7 @@ size.  The avatars host also serves app bots whose login ends in
 Set to nil to retry on every lookup."
   :type '(choice (const :tag "Always retry" nil) integer))
 
-(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.1"
+(defcustom mu4e-avatars-user-agent "mu4e-avatars/0.6.2"
   "User-Agent header sent with avatar requests."
   :type 'string)
 
@@ -452,14 +462,72 @@ SIZE overrides `mu4e-avatars-size'.  Returns nil without SVG."
   (funcall done (mu4e-avatars--local-image
                  (mu4e-avatars-identity-email identity))))
 
+(defun mu4e-avatars--fetch-json (url callback)
+  "Fetch URL as JSON with curl and call CALLBACK with an alist or nil.
+Uses a child process so DNS/HTTP stay off the main thread.  Without
+curl this simply reports nil."
+  (if (not (executable-find "curl"))
+      (funcall callback nil)
+    (let* ((temp (make-temp-file "mu4e-avatars-json-" nil ".json"))
+           (buffer (generate-new-buffer " *mu4e-avatars-json*")))
+      (condition-case nil
+          (make-process
+           :name "mu4e-avatars-json"
+           :buffer buffer
+           :noquery t
+           :command (list "curl" "--fail" "--silent" "--show-error"
+                          "--location" "--max-time" "20" "--connect-timeout" "10"
+                          "--user-agent" mu4e-avatars-user-agent
+                          "--header" "Accept: application/vnd.github+json"
+                          "--output" temp url)
+           :sentinel
+           (lambda (process _event)
+             (when (memq (process-status process) '(exit signal))
+               (let ((json nil))
+                 (when (and (eq (process-status process) 'exit)
+                            (zerop (process-exit-status process))
+                            (file-exists-p temp))
+                   (condition-case nil
+                       (with-temp-buffer
+                         (insert-file-contents temp)
+                         (setq json (json-parse-buffer :object-type 'alist)))
+                     (error nil)))
+                 (ignore-errors (delete-file temp))
+                 (when (buffer-live-p buffer)
+                   (kill-buffer buffer))
+                 (funcall callback json)))))
+        (error
+         (ignore-errors (delete-file temp))
+         (when (buffer-live-p buffer)
+           (kill-buffer buffer))
+         (funcall callback nil))))))
+
+(defun mu4e-avatars--github-direct-url (user)
+  "Return the direct avatar URL for GitHub USER."
+  (format mu4e-avatars-github-url (url-hexify-string user)
+          (mu4e-avatars--request-size)))
+
 (defun mu4e-avatars-provider-github (identity done)
-  "Provider: GitHub actor avatar for IDENTITY."
+  "Provider: GitHub actor avatar for IDENTITY.
+Human logins use the direct avatars URL.  App bots (`[bot]'
+suffix) first ask the API for the canonical `avatar_url', since
+the login-based URL can point at a different image."
   (if-let* ((user (mu4e-avatars-identity-github identity)))
-      (mu4e-avatars--provider-fetch
-       identity
-       (format mu4e-avatars-github-url (url-hexify-string user)
-               (mu4e-avatars--request-size))
-       done)
+      (if (string-suffix-p "[bot]" user)
+          (mu4e-avatars--fetch-json
+           (format mu4e-avatars-github-api-url (url-hexify-string user))
+           (lambda (json)
+             (let ((avatar (and json (alist-get 'avatar_url json))))
+               (mu4e-avatars--provider-fetch
+                identity
+                (if (and (stringp avatar)
+                         (string-prefix-p
+                          "https://avatars.githubusercontent.com/" avatar))
+                    avatar
+                  (mu4e-avatars--github-direct-url user))
+                done))))
+        (mu4e-avatars--provider-fetch
+         identity (mu4e-avatars--github-direct-url user) done))
     (funcall done nil)))
 
 (defun mu4e-avatars-provider-gravatar (identity done)
